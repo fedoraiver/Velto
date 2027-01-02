@@ -258,7 +258,7 @@ Open **Settings → Plug-ins → Plug-in search folders**. Check the folders you
 
 Expand **Browser → Plug-ins** and search by name, vendor, format, path or class ID. **Refresh list** reads the current catalog. If the project or list changes during placement, check the track and choose the plug-in again.
 
-The Browser, track slots, Inspector and module network show one choice per verified product. Under **Settings → Plug-ins → Format priority**, choose which available format to use first. The default is VST3, then CLAP, then VST2. Search can match another format in the same group without overriding this order. Automatic VST2 and VST3 grouping requires the complete replacement ID, name, vendor and role to match. A shared name alone leaves the entries separate.
+The Browser, track and mixer slots, Inspector and module network show each [grouped product](plugin-discovery.md) once without a format label. Under **Settings → Plug-ins → Format priority**, choose which available format to use first. The default is VST3, then CLAP, then VST2. Search can match another format in the same group without overriding this order. A shared name alone leaves the entries separate.
 
 To link matching versions yourself, open **Settings → Plug-ins → Group plug-in formats**. Check the product, vendor and role, select one class per format for at least two formats, then click **Link selected formats**. **Remove mapping** removes a manual link. Grouping changes new choices only. Existing devices retain their format.
 
@@ -275,7 +275,7 @@ Drag the loading window by its title to position the floating wrapper. Closing i
 
 **Presets → Save plug-in state** is available only for a running plug-in with `can_save_state: true`. Use it for VST2 and CLAP edits and for VST3 edits that the plug-in does not report. Check that the new state appears in [project history](plugin-history.md) before stopping the host. Save the package separately.
 
-In **Inspector → Plug-in devices**, choose **Add plug-in**. For catalog entries, an instrument goes first on an eligible source track and a new effect goes last. If an instrument already occupies the first slot, review the proposed replacement. For an unknown type, choose **Use as instrument** or **Use as effect**. **Use placeholder** creates an offline entry without starting a plug-in.
+In **Inspector → Plug-in devices**, choose **Add plug-in**. For catalog entries, an instrument goes first on an eligible source track and a new effect goes last. If an instrument already occupies the first slot, review the proposed replacement. For an unknown type, choose **Use as instrument** or **Use as effect**. To create an entry without starting a plug-in, expand **Offline placeholder**, select the format, enter the class ID and choose **Use placeholder**.
 
 To replace a specific device, choose **Replace plug-in** on that device. Use **Earlier** and **Later** to change the order. For a shared instrument, the part tracks refer to one instance. Before replacing it, select the device track, expand **Instrument parts**, choose **Clear parts** and then **Remove all parts**.
 

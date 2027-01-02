@@ -289,8 +289,8 @@ fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
         let mut catalog = fixture();
         let module = &mut Arc::make_mut(&mut catalog).modules[0];
         let friendly = format!("C:\\{}\u{65c5}\\Synth.clap", "Studio\\".repeat(42));
-        let raw = format!(r"\\?\{friendly}");
-        module.path.clone_from(&raw);
+        let raw_path = format!(r"\\?\{friendly}");
+        module.path.clone_from(&raw_path);
         module.error = disabled.then(|| "Unavailable".to_owned());
         publish(&ctx, Some(&catalog));
         let draw = |events| {
@@ -300,9 +300,9 @@ fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
             })
         };
         let label = if disabled {
-            "! CLAP · Synth · Test · Unavailable"
+            "! Synth · Test · Unavailable"
         } else {
-            "CLAP · Synth · Test"
+            "Synth · Test"
         };
         draw(vec![]);
         let pos = locate(&draw(vec![]).0, label);
@@ -310,7 +310,7 @@ fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
         draw(vec![]);
         let (hover, request) = draw(vec![]);
         assert!(request.is_none());
-        let displayed = if cfg!(windows) { &friendly } else { &raw };
+        let displayed = if cfg!(windows) { &friendly } else { &raw_path };
         let expected = format!("{label}\nSynth\n{displayed}");
         assert!(
             hover
@@ -320,7 +320,7 @@ fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
             if t.galley.text().starts_with(&format!("{expected}\n")))),
             "Missing picker tooltip for {label}"
         );
-        assert_eq!(index(&ctx).unwrap().catalog.modules[0].path, raw);
+        assert_eq!(index(&ctx).unwrap().catalog.modules[0].path, raw_path);
         assert!(draw(pointer(pos, true)).1.is_none());
         let request = draw(pointer(pos, false)).1;
         assert_eq!(
@@ -353,9 +353,9 @@ fn ui_path_failed_module_displays_the_network_share_without_changing_the_error()
     draw(pointer(pos, false));
     let result = draw(vec![]);
     let label = if cfg!(windows) {
-        r"CLAP · \\studio\shared\broken.clap"
+        r"\\studio\shared\broken.clap"
     } else {
-        r"CLAP · \\?\UNC\studio\shared\broken.clap"
+        r"\\?\UNC\studio\shared\broken.clap"
     };
     locate(&result, label);
     locate(&result, error);
@@ -386,7 +386,13 @@ fn browser_replacement_waits_for_a_separate_confirmation_and_rechecks_revision()
         );
         let draw = |doc: &Document, events| frame(&ctx, events, |ui| dialog(ui.ctx(), doc, false));
         assert!(draw(&doc, vec![]).1.is_none());
-        let pos = locate(&draw(&doc, vec![]).0, "Replace with instrument");
+        let view = draw(&doc, vec![]).0;
+        locate(&view, "Test");
+        assert!(
+            !view.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text().contains("CLAP")))
+        );
+        let pos = locate(&view, "Replace with instrument");
         assert!(draw(&doc, pointer(pos, true)).1.is_none());
         if stale {
             doc.revision += 1;
@@ -408,23 +414,23 @@ fn browser_replacement_waits_for_a_separate_confirmation_and_rechecks_revision()
 #[test]
 fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements() {
     for (menu, row, confirm, expected) in [
-        ("Add plug-in", "CLAP · Synth · Test", None, "first"),
-        ("Add plug-in", "CLAP · Delay · Test", None, "append"),
+        ("Add plug-in", "Synth · Test", None, "first"),
+        ("Add plug-in", "Delay · Test", None, "append"),
         (
             "Add plug-in",
-            "CLAP · Legacy · Test · Use as instrument",
+            "Legacy · Test · Use as instrument",
             Some("Use as instrument"),
             "first",
         ),
         (
             "Add plug-in",
-            "CLAP · Legacy · Test · Use as effect",
+            "Legacy · Test · Use as effect",
             Some("Use as effect"),
             "append",
         ),
         (
             "Replace plug-in",
-            "CLAP · Delay · Test",
+            "Delay · Test",
             Some("Replace with effect"),
             "replace",
         ),
@@ -481,7 +487,7 @@ fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements(
             assert_eq!(draw(pointer(pos, true)).1, None);
             request = draw(pointer(pos, false)).1;
         }
-        let class = row.split(" · ").nth(1).unwrap();
+        let class = row.split(" · ").next().unwrap();
         let replace = (expected == "replace").then(|| track.inserts[0].device.as_ref().unwrap());
         assert_eq!(
             request,
@@ -598,7 +604,7 @@ fn clearing_slot_search_restores_visible_rows_in_both_pickers() {
                 .iter()
                 .filter(|shape| match &shape.shape {
                     Shape::Text(text) => {
-                        text.galley.text().starts_with("CLAP ·")
+                        text.galley.text().contains(" · Test")
                             && shape
                                 .clip_rect
                                 .contains(text.pos + text.galley.rect.center().to_vec2())
@@ -664,7 +670,7 @@ fn clicking_a_filtered_instrument_row_places_only_that_processor() {
             .iter()
             .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains("Delay")))
     );
-    let row = locate(&list, "CLAP · Synth · Test");
+    let row = locate(&list, "Synth · Test");
     assert!(draw(pointer(row, true)).1.is_none());
     assert_eq!(
         draw(pointer(row, false)).1,
@@ -728,31 +734,28 @@ fn grouped_slot_and_inspector_choose_only_the_preferred_available_format() {
                 assert_eq!(draw(pointer(pos, true)).1, None);
                 draw(pointer(pos, false)).1
             };
-            let hidden = if mode == "prefer_clap" {
-                "VST3 · Synth · Test"
-            } else {
-                "CLAP · Synth · Test"
-            };
-            assert!(
-                !draw(vec![])
-                    .0
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, Shape::Text(t)
-                if matches!(t.galley.text(),"▸ 2" | "▾ 2") || t.galley.text() == hidden))
-            );
+            let (view, _) = draw(vec![]);
+            let labels: Vec<_> = view
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text().contains("Synth") => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, ["Synth · Test"]);
             if mode == "filter" {
                 assert!(click("Find name, path or class ID").is_none());
                 assert!(draw(vec![Event::Text("Fixture.clap".into())]).1.is_none());
             }
             if mode != "prefer_clap" {
-                let cmd = click("VST3 · Synth · Test").unwrap();
+                let cmd = click("Synth · Test").unwrap();
                 assert_eq!(cmd["format"], "vst3");
                 assert_eq!(cmd["class_id"], "1".repeat(32));
                 assert_eq!(cmd["fingerprint"], "b".repeat(64));
             } else {
                 assert_eq!(
-                    click("CLAP · Synth · Test"),
+                    click("Synth · Test"),
                     Some(edit(&payload("Synth"), track, true, None))
                 );
             }

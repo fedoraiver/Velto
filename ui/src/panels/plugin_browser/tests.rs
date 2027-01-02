@@ -3,9 +3,9 @@ use crate::plugins::placement::Payload;
 use egui::{Context, DragAndDrop, Event, FullOutput, Modifiers, Pos2, RawInput, Rect, Shape, vec2};
 use velto_protocol::plugins::{PluginCatalog, PluginFormat};
 
-const INSTRUMENT: &str = "Fixture Organ · CLAP";
-const EFFECT: &str = "Fixture Delay · CLAP";
-const UNKNOWN: &str = "Fixture Processor · CLAP";
+const INSTRUMENT: &str = "Fixture Organ";
+const EFFECT: &str = "Fixture Delay";
+const UNKNOWN: &str = "Fixture Processor";
 
 struct Browser {
     ctx: Context,
@@ -104,9 +104,9 @@ fn ui_path_browser_hover_keeps_vendor_id_and_reason_for_disabled_rows() {
         });
         let raw = r"\\?\UNC\studio\share\Fixture.clap";
         browser.catalog.modules[0].path = raw.into();
-        browser.catalog.modules[0].error = disabled.then(|| "Unavailable".to_owned());
+        browser.catalog.modules[0].error = disabled.then(|| "CLAP scan failed".to_owned());
         let label = if disabled {
-            "! Fixture Organ · CLAP · Unavailable"
+            "! Fixture Organ · Unavailable"
         } else {
             INSTRUMENT
         };
@@ -131,6 +131,13 @@ fn ui_path_browser_hover_keeps_vendor_id_and_reason_for_disabled_rows() {
         );
         assert_eq!(browser.catalog.modules[0].path, raw);
         if disabled {
+            assert!(
+                hover
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t)
+                if t.galley.text().contains("CLAP scan failed")))
+            );
             assert!(browser.click(pos).1.is_none());
         }
     }
@@ -223,8 +230,17 @@ fn same_name_same_format_shows_the_vendor_and_exact_class_for_each_choice() {
     other.cid = "org.another.organ".into();
     other.vendor = "Another Lab".into();
     classes.push(other);
-    browser.locate("Fixture Organ · CLAP · Fixture Lab · org.fixture.organ");
-    browser.locate("Fixture Organ · CLAP · Another Lab · org.another.organ");
+    browser.locate("Fixture Organ · Fixture Lab · org.fixture.organ");
+    browser.locate("Fixture Organ · Another Lab · org.another.organ");
+}
+
+#[test]
+fn same_name_across_formats_keeps_unrelated_vendors_distinguishable() {
+    let mut browser = linked_browser();
+    browser.desktop.extra.remove("plugin_products");
+    browser.catalog.modules[1].classes[0].vendor = "Another Lab".into();
+    browser.locate("Fixture Organ · Fixture Lab · org.fixture.organ");
+    browser.locate(&format!("Fixture Organ · Another Lab · {}", "1".repeat(32)));
 }
 
 #[test]
@@ -232,8 +248,16 @@ fn linked_browser_has_one_row_and_uses_the_configured_format_for_drag() {
     let browser = linked_browser();
     let (output, request) = browser.frame(vec![]);
     assert!(request.is_none());
-    assert!(locate(&output, INSTRUMENT).is_none());
-    let pos = browser.locate("Fixture Organ · VST3");
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains(INSTRUMENT) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, [INSTRUMENT]);
+    let pos = browser.locate(INSTRUMENT);
     assert!(browser.click(pos).1.is_none());
     let command = browser.click(pos).1.unwrap();
     assert_eq!(command["format"], "vst3");
@@ -245,7 +269,6 @@ fn linked_browser_has_one_row_and_uses_the_configured_format_for_drag() {
         "plugin_format_order".into(),
         json!(["clap", "vst3", "vst2"]),
     );
-    assert!(locate(&browser.frame(vec![]).0, "Fixture Organ · VST3").is_none());
     check_drag(browser, INSTRUMENT, PluginFormat::Clap, "org.fixture.organ");
 }
 
@@ -278,13 +301,15 @@ fn revalidation_filter_finds_the_verified_product_without_showing_a_failed_varia
     let (output, request) = browser.frame(vec![Event::Text("vst2".into())]);
     assert!(request.is_none());
     assert!(locate(&output, "Declared channels (in / out) 1 / 3").is_none());
-    let pos = browser.locate("Fixture Organ · VST3");
+    let pos = browser.locate(INSTRUMENT);
     assert!(browser.click(pos).1.is_none());
     let command = browser.click(pos).1.unwrap();
     assert_eq!(command["format"], "vst3");
     assert_eq!(command["class_id"], "5653544142434466697874757265206F");
     browser.catalog.modules[1].classes[0].cid = "A".repeat(32);
-    assert!(locate(&browser.frame(vec![]).0, "Fixture Organ · VST3").is_none());
+    browser.locate(INSTRUMENT);
+    browser.catalog.modules[1].classes[0].cid = "5653544142434566697874757265206F".into();
+    assert!(locate(&browser.frame(vec![]).0, INSTRUMENT).is_none());
     browser.locate("Declared channels (in / out) 1 / 3");
 }
 
@@ -303,15 +328,9 @@ fn failed_variants_and_unidentified_modules_remain_visible_but_never_place() {
     failed.error = Some("Scan timed out".into());
     browser.catalog.modules.push(failed);
     browser.locate(INSTRUMENT);
-    assert!(
-        locate(
-            &browser.frame(vec![]).0,
-            "! Fixture Organ · VST3 · Unsupported layout"
-        )
-        .is_none()
-    );
+    assert!(locate(&browser.frame(vec![]).0, "! Fixture Organ · Unavailable").is_none());
     browser.catalog.modules[0].error = Some("Scan failed".into());
-    let pos = browser.locate("! Fixture Organ · VST3 · Unsupported layout");
+    let pos = browser.locate("! Fixture Organ · Unavailable");
     assert!(browser.click(pos).1.is_none());
     assert!(browser.click(pos).1.is_none());
     assert!(
@@ -341,12 +360,7 @@ fn drag_captures_processor_and_project_identity_on_drag_start() {
     let class = &mut module.classes[0];
     class.cid = "1234ABCD".into();
     class.plugin_id = module.format.plugin_id(&class.cid);
-    check_drag(
-        browser,
-        "Fixture Organ · VST2",
-        PluginFormat::Vst2,
-        "1234ABCD",
-    );
+    check_drag(browser, INSTRUMENT, PluginFormat::Vst2, "1234ABCD");
 }
 
 fn check_drag(mut browser: Browser, label: &str, format: PluginFormat, class_id: &str) {

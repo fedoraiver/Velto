@@ -6,12 +6,22 @@
 
 选择器原先让用户在每个产品行上另选格式。截图中 Ample Guitar SC 还有两行，显示名一致。仅凭名称无法判断两个类 ID 是否属于同一产品。
 
+新需求还要求在添加或替换插件时隐藏所选格式。[浏览器](../../ui/src/panels/plugin_browser.rs)、[插槽和检查器选择器](../../ui/src/plugins/placement/picker.rs)及[模块网络](../../ui/src/panels/mixer/network/catalog.rs)现在共用产品标签。同名且有歧义时显示厂商和类 ID。[离线占位设备](../../ui/src/plugins/devices.rs)展开后才显示格式选项。设置和已放置设备保留具体格式信息。
+
 ## 产品身份与焦点
 
 [产品分组](../../ui/src/plugins/placement/products.rs)保留完整的 VST2 替换 UID、厂商、名称和角色校验。身份有歧义时需要显式分组。设置页保留各格式的诊断并保存优先顺序。新选择使用合格候选中优先级最高的格式。搜索可以命中同组其他版本。拖动保留原指纹，候选失效则拒绝放置。
 
 集成时发现，点击结果后，搜索框可能在第二次按下鼠标前失去焦点。[鼠标分派](../../ui/src/mouse.rs)现在单独识别目录搜索框，使双击能正常完成，同时保留其他文本输入框的行为。
 
+## 采用独立类 ID 的产品重复显示
+
+Windows 插件目录中，Arturia 的 Analog Lab V 在两种格式下均为乐器。VST2 类 ID 为 `416C6176`，VST3 类 ID 为 `4172747541564953416C617650726F63`。旧的自动规则要求完整替换 UID 以 `565354` 开头，因此没有手动关联时，这两个模块会分开显示。旧规则也无法自动匹配 CLAP。
+
+仅在选择新设备时，先在完整目录中比对厂商、完整产品名、已知用途和不含扩展名的模块文件名，再筛选结果。每种格式只能有一个候选，且类 ID 必须有效、唯一。保留手动关联，遇到替换 ID 冲突时不推断分组。显示分组与已核实的替换建议分开处理。仅当浏览器确实会选中已核实的候选时，才提示**可在浏览器中另选**。查找已有实例时始终按原始标识核对。
+
 ## 验证
 
-`plugin_format_order_input_` 用例覆盖六种顺序和重置。`verified_pairs_have_one_row_and_unverified_names_require_explicit_links` 检查自动与显式分组。浏览器和放置用例覆盖搜索、回退和实际发出的选择。这些模拟均通过。未核实截图中的真实目录与类 ID，未扫描或加载插件。
+原有模拟测试均通过，覆盖六种顺序、重置、替换 UID、手动关联、搜索和放置。当时未取得 Ample 截图中的实际类 ID。
+
+更新后的[产品测试](../../ui/src/plugins/placement/products/tests.rs)使用目录报告的 Analog Lab V 类 ID 和模拟指纹，另有模拟的 Ample 条目与身份冲突用例。[浏览器](../../ui/src/panels/plugin_browser/tests.rs)、[放置](../../ui/src/plugins/placement/tests.rs)和[模块网络](../../ui/src/panels/mixer/network/tests.rs)测试检查可见标签及选中的格式、类和指纹。代码格式和界面路径检查通过。更新后的 Rust 测试、构建以及 Windows 和 macOS 的选择器实测留待集成时完成。本次修改未扫描或加载插件。

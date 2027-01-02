@@ -157,13 +157,7 @@ pub(super) fn picker(
                 } else {
                     "Effect"
                 };
-                let label = format!(
-                    "{} · {} · {} · {}",
-                    tr(zh, role),
-                    c.name,
-                    m.format.key().to_uppercase(),
-                    c.vendor
-                );
+                let label = format!("{} · {}", tr(zh, role), row.choice_label(true));
                 let clicked = ui
                     .push_id((m.format, &c.cid, &m.fingerprint), |ui| {
                         ui.add(

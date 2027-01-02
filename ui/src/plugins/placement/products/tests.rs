@@ -10,9 +10,10 @@ const REPLACEMENT: &str = "565354414243446F7267616E20320000";
 const CLAP: &str = "org.lab.Organ2";
 
 fn catalog() -> PluginCatalog {
+    // Distinct filenames exercise verified links independently of picker grouping.
     let module = |format: PluginFormat, cid: &str, hash: &str| {
         json!({
-            "format":format, "id":format.key(), "path":format!("Organ.{}",format.extension()),
+            "format":format, "id":format.key(), "path":format!("Organ-{}.{}",format.key(),format.extension()),
             "source":"cache","duplicates":[], "fingerprint":hash.repeat(64),
             "classes":[{"cid":cid,"vendor":"Lab","name":"Organ 2","role":"instrument"}]
         })
@@ -40,7 +41,7 @@ fn mapped(catalog: PluginCatalog, links: &Value) -> Index {
 }
 
 #[test]
-fn only_a_complete_replacement_uid_links_vst2_to_vst3_without_a_mapping() {
+fn different_module_names_require_a_complete_replacement_uid_or_a_mapping() {
     let mut catalog = catalog();
     assert_eq!(
         Index::new(Arc::new(catalog.clone())).products.groups.len(),
@@ -321,7 +322,7 @@ fn host_preflight_reorders_new_choices_and_rejects_stale_drags_only() {
 }
 
 #[test]
-fn verified_pairs_have_one_row_and_unverified_names_require_explicit_links() {
+fn ample_products_with_matching_modules_have_one_row_without_a_replacement_uid() {
     for name in ["Ample Ethno U", "Ample Guitar M", "Ample Guitar SC"] {
         let mut c = catalog();
         c.modules.remove(1);
@@ -332,6 +333,10 @@ fn verified_pairs_have_one_row_and_unverified_names_require_explicit_links() {
         let links = json!([{"vendor":"Ample Sound", "name":name, "role":"instrument","ids":{"vst2":V2,"vst3":V3}}]);
         assert_eq!(Index::new(Arc::new(c.clone())).rows("").len(), 2);
         assert_eq!(mapped(c.clone(), &links).rows("").len(), 1);
+        for m in &mut c.modules {
+            m.path = format!("{name}.{}", m.format.extension());
+        }
+        assert_eq!(Index::new(Arc::new(c.clone())).rows("").len(), 1);
         c.modules[1].classes[0].cid = replacement_uid(&c.modules[0].classes[0]).unwrap();
         let verified = Index::new(Arc::new(c));
         let rows = verified.rows("vst2");
@@ -339,6 +344,141 @@ fn verified_pairs_have_one_row_and_unverified_names_require_explicit_links() {
         assert_eq!(rows[0].module.format, PluginFormat::Vst3);
         assert_eq!(rows[0].class.name, name);
     }
+}
+
+fn analog_lab() -> PluginCatalog {
+    let mut catalog = catalog();
+    catalog.modules.remove(1);
+    for (m, cid) in catalog
+        .modules
+        .iter_mut()
+        .zip(["416C6176", "4172747541564953416C617650726F63"])
+    {
+        m.path = format!(
+            "C:/Plug-ins/{}/Analog Lab V.{}",
+            m.format.key(),
+            m.format.extension()
+        );
+        let class = &mut m.classes[0];
+        class.vendor = "Arturia".into();
+        class.name = "Analog Lab V".into();
+        class.cid = cid.into();
+        class.plugin_id = m.format.plugin_id(cid);
+    }
+    catalog
+}
+
+#[test]
+fn analog_lab_uses_the_preferred_available_pin_even_when_searching_the_other_format() {
+    let mut catalog = analog_lab();
+    for (priority, expected) in [
+        (PRIORITY, 1),
+        (
+            [PluginFormat::Vst2, PluginFormat::Clap, PluginFormat::Vst3],
+            0,
+        ),
+    ] {
+        let index = Index::with_options(
+            Arc::new(catalog.clone()),
+            None,
+            &Formats::default(),
+            priority,
+        );
+        for query in ["", "416c6176", "analog lab v.vst3", "vst2"] {
+            let rows = index.rows(query);
+            assert_eq!(rows.len(), 1);
+            let payload = rows[0].payload(3, "example").unwrap();
+            let module = &catalog.modules[expected];
+            assert_eq!(payload.format, module.format);
+            assert_eq!(payload.class_id, module.classes[0].cid);
+            assert_eq!(Some(payload.fingerprint), module.fingerprint);
+        }
+    }
+    let mut formats = Formats::default();
+    formats.observe(&json!({"available":true, "formats":{"vst2":true, "vst3":false}}));
+    let index = Index::with_options(Arc::new(catalog.clone()), None, &formats, PRIORITY);
+    assert_eq!(index.rows("vst3")[0].module.format, PluginFormat::Vst2);
+    assert!(index.version((1, 0)).suggestion(false).is_none());
+    catalog.modules[1].error = Some("Scan failed".into());
+    let index = Index::new(Arc::new(catalog));
+    assert_eq!(index.rows("").len(), 1);
+    assert_eq!(index.rows("vst3")[0].module.format, PluginFormat::Vst2);
+}
+
+#[test]
+fn product_choices_do_not_guess_between_editions_roles_or_conflicting_identities() {
+    for change in 0..12 {
+        let mut catalog = analog_lab();
+        let modern = &mut catalog.modules[1];
+        let mut links = json!([]);
+        match change {
+            0 => modern.classes[0].vendor = "Another vendor".into(),
+            1 => modern.classes[0].name = "Analog Lab V Intro".into(),
+            2 => modern.classes[0].role = PluginRole::Effect,
+            3 => modern.path = "Analog Lab V Intro.vst3".into(),
+            4 => modern.duplicates.push(modern.classes[0].cid.clone()),
+            5 => modern.classes[0].cid = "0".repeat(32),
+            6 => modern.classes[0].cid = REPLACEMENT.into(),
+            7 => {
+                let mut other = modern.classes[0].clone();
+                other.cid = V3.into();
+                modern.classes.push(other);
+            }
+            8 => {
+                links = json!([{"vendor":"Arturia","name":"Analog Lab V","role":"instrument",
+                "ids":{"vst2":"416C6176","vst3":V3}}])
+            }
+            _ => {
+                for m in &mut catalog.modules {
+                    match change {
+                        9 => m.classes[0].vendor.clear(),
+                        10 => m.classes[0].role = PluginRole::Unknown,
+                        _ => m.classes[0].name.clear(),
+                    }
+                }
+            }
+        }
+        let count = positions(&catalog).count();
+        assert_eq!(
+            mapped(catalog, &links).rows("").len(),
+            count,
+            "change {change}"
+        );
+    }
+}
+
+#[test]
+fn matching_clap_can_join_an_automatic_pair_but_cannot_become_a_verified_replacement() {
+    let mut catalog = catalog();
+    for m in &mut catalog.modules {
+        m.path = format!(
+            "/Library/{}/Organ 2.{}",
+            m.format.key(),
+            m.format.extension()
+        );
+    }
+    catalog.modules[2].classes[0].cid = REPLACEMENT.into();
+    let index = Index::new(Arc::new(catalog.clone()));
+    assert_eq!(index.products.groups, [vec![(2, 0), (1, 0), (0, 0)]]);
+    let rows = index.rows_matching("vst3", |r| r.module.format != PluginFormat::Vst3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].class.cid, CLAP);
+    catalog.modules[0].error = Some("Revalidate".into());
+    let mut formats = Formats::default();
+    formats.observe(&json!({"available":true,"formats":{"vst2":true,"vst3":true,"clap":true}}));
+    let build = |order| Index::with_options(Arc::new(catalog.clone()), None, &formats, order);
+    assert!(
+        build(PRIORITY)
+            .version((0, 0))
+            .suggestion(false)
+            .unwrap()
+            .contains(REPLACEMENT)
+    );
+    let preferred = build([PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Vst2]);
+    assert_eq!(preferred.rows("")[0].class.cid, CLAP);
+    assert!(preferred.version((0, 0)).suggestion(false).is_none());
+    catalog.modules[0].duplicates.push(V2.into());
+    assert_eq!(Index::new(Arc::new(catalog)).rows("").len(), 3);
 }
 
 #[test]
