@@ -2,7 +2,7 @@
 //! Only the routed buses occupy slots in the shared packet.
 use super::{
     abi::Audio,
-    ports::{Declaration, direction, reserve, unique},
+    ports::{AudioInputs, Declaration, direction, reserve, unique},
 };
 use crate::plugins::host::{
     Buses,
@@ -26,7 +26,7 @@ struct Port {
     route: Route,
 }
 
-// The main pair in each direction is fixed overhead. Charge both directions
+// Only routed main pairs are fixed overhead. Charge both directions
 // together, including native descriptors, route records and channel pointers.
 fn check_budget(ports: usize, channels: usize) -> Result<(), String> {
     let metadata = ports.checked_mul(size_of::<Port>() + size_of::<Audio>());
@@ -51,6 +51,13 @@ fn clap_ports_budget_counts_metadata_and_every_channel_across_both_directions() 
     let stereo = BUDGET / (per_port + 2 * per_channel);
     assert!(check_budget(mono, mono).is_ok());
     assert!(check_budget(mono + 1, mono + 1).is_err());
+    // There is no free main input pair on an instrument. Reject this count
+    // before asking for even the first declaration.
+    let inputs = AudioInputs::Instrument((mono + 1) as u32);
+    let error = Buffers::new(inputs, 1, Buses::default(), |_, _| unreachable!())
+        .err()
+        .unwrap();
+    assert!(error.contains("64 MiB"));
     assert!(check_budget(stereo, stereo * 2).is_ok());
     assert!(check_budget(stereo + 1, (stereo + 1) * 2).is_err());
     for (ports, channels) in [(usize::MAX, 1), (1, usize::MAX)] {
@@ -70,7 +77,7 @@ pub(super) struct Buffers {
 
 impl Buffers {
     pub(super) fn new(
-        inputs: u32,
+        inputs: AudioInputs,
         outputs: u32,
         buses: Buses,
         mut get: impl FnMut(bool, u32) -> Result<Declaration, String>,
@@ -78,10 +85,15 @@ impl Buffers {
         if outputs == 0 {
             return Err("Missing CLAP main audio output".into());
         }
+        let silent = inputs.is_instrument();
+        if silent && !buses.inputs.is_empty() {
+            return Err("CLAP instrument audio inputs cannot be routed".into());
+        }
         let total = inputs
+            .native()
             .checked_add(outputs)
             .ok_or("CLAP audio port count overflow")? as usize;
-        let auxiliary = total - 1 - usize::from(inputs != 0);
+        let auxiliary = total - 1 - usize::from(inputs.routed() != 0);
         // Reject impossible counts before allocating or enumerating. Even a
         // mono declaration needs one independent plane for each auxiliary.
         check_budget(auxiliary, auxiliary)?;
@@ -90,7 +102,7 @@ impl Buffers {
         let mut channels = 0;
         let mut main_channels = 0;
         for (input, count, wired) in [
-            (true, inputs, &buses.inputs),
+            (true, inputs.native(), &buses.inputs),
             (false, outputs, &buses.outputs),
         ] {
             let side = direction(input);
@@ -113,7 +125,17 @@ impl Buffers {
             for index in 0..count {
                 let port = get(input, index)?;
                 ids.push(port.id);
-                let route = if index == 0 {
+                let route = if input && silent {
+                    if port.main {
+                        return Err(
+                            "CLAP instruments with a main audio input are unsupported".into()
+                        );
+                    }
+                    Route::Unconnected
+                } else if index == 0 {
+                    if input && !port.main {
+                        return Err("CLAP effect requires a main audio input at port 0".into());
+                    }
                     main_channels += port.channels;
                     Route::Main
                 } else if wired.get(slot) == Some(&index) {
@@ -142,7 +164,7 @@ impl Buffers {
         let mut planes = reserve(channels)?;
         planes.resize(channels, [0.; FRAMES]);
         Ok(Self {
-            inputs: inputs as usize,
+            inputs: inputs.native() as usize,
             aux,
             ports,
             audio,

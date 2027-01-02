@@ -18,7 +18,7 @@ use crate::{
 };
 use abi::*;
 use buffers::Buffers;
-use ports::NoteTarget;
+use ports::{AudioInputs, NoteTarget};
 pub(super) use process::Processor;
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -262,12 +262,10 @@ impl Instance {
             let get = audio
                 .get
                 .ok_or("Missing CLAP audio port descriptor callback")?;
-            let inputs = count(self.handle, true);
+            let inputs =
+                AudioInputs::classify(count(self.handle, true), factory_role, role, self.stage)?;
             let outputs = count(self.handle, false);
-            let instrument = ports::is_instrument(inputs, factory_role, role, self.stage)?;
-            if instrument && inputs != 0 {
-                return Err("CLAP instruments with audio inputs are unsupported".into());
-            }
+            let instrument = inputs.is_instrument();
             let notes = if let Some(api) = self.extension::<Ports<NotePort>>(c"clap.note-ports") {
                 let count = api.count.ok_or("Missing CLAP note port count")?;
                 let get = api
@@ -303,7 +301,7 @@ impl Instance {
                 };
                 port.validate(input, index, kind)
             })?;
-            self.audio_inputs = inputs;
+            self.audio_inputs = inputs.routed();
             self.audio_outputs = outputs;
             self.notes = notes;
             self.buffers = Some(buffers);
