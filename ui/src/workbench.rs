@@ -15,6 +15,21 @@ use collection::Output;
 pub(crate) use grid_history::GridHistory;
 
 impl Studio {
+    fn silence_blocker(
+        &self,
+        action: Action,
+        doc: &Document,
+        state: &Status,
+    ) -> Option<&'static str> {
+        if self.offline.is_some() || doc.project.is_none() {
+            Some("Command unavailable")
+        } else if action == StopTrackSounds && !actions::has_current_track(doc, state) {
+            Some("Select a track")
+        } else {
+            None
+        }
+    }
+
     fn can_persist_project_id(&self, doc: &Document) -> bool {
         !self.draft.dirty
             && doc.error.is_none()
@@ -328,6 +343,16 @@ impl Studio {
         match action {
             Play => return Some(json!({"op":if s.playing{"pause"}else{"play"}})),
             Stop => return Some(json!({"op":"stop"})),
+            StopSounds | StopTrackSounds => {
+                if self.silence_blocker(action, doc, s).is_some() {
+                    return None;
+                }
+                return Some(if action == StopTrackSounds {
+                    json!({"op":"stop_sounds","track":s.track.as_deref()?})
+                } else {
+                    json!({"op":"stop_sounds"})
+                });
+            }
             Loop => return Some(json!({"op":"loop","enabled":!s.looping})),
             ResetLoopRange => {
                 doc.project.as_ref()?;
@@ -541,6 +566,8 @@ impl Studio {
                     ZoomOut,
                     Play,
                     Stop,
+                    StopSounds,
+                    StopTrackSounds,
                     Loop,
                     Click,
                 ][..],
@@ -556,6 +583,7 @@ impl Studio {
                     let mut label = t(a.name());
                     let blocker = match a {
                         Save | SaveAs | Copy => self.save_blocker(a, doc),
+                        StopSounds | StopTrackSounds => self.silence_blocker(a, doc, &self.state),
                         AutomateLastParameter => {
                             if let Some(target) = self.last_automation_label(ui.ctx(), doc) {
                                 label.push_str(" · ");

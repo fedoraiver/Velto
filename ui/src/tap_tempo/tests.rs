@@ -441,6 +441,87 @@ fn open_loop_menu(ctx: &Context, s: &mut Studio, width: f32) -> FullOutput {
 }
 
 #[test]
+fn transport_play_stop_and_silence_send_distinct_requests_without_seeking_locally() {
+    let ctx = Context::default();
+    let mut s = studio();
+    s.state.beat = 3.25;
+    s.state.can_undo = true;
+    s.state.can_redo = true;
+    let width = 246.;
+    for playing in [true, false] {
+        s.state.playing = playing;
+        let before = json!(s.state);
+        strip(&ctx, &mut s, width, vec![]);
+        let (out, _) = strip(&ctx, &mut s, width, vec![]);
+        let buttons: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Rect(r) if r.rect.width() == r.rect.height() && r.rect.width() >= 24. => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .take(3)
+            .collect();
+        assert_eq!(buttons.len(), 3);
+        assert!(
+            buttons
+                .windows(2)
+                .all(|pair| pair[0].right() < pair[1].left())
+        );
+        assert!(buttons[2].right() < position(&out, "TAP").x);
+        for (button, action, op) in [
+            (buttons[2], Action::StopSounds, "stop_sounds"),
+            (
+                buttons[0],
+                Action::Play,
+                if playing { "pause" } else { "play" },
+            ),
+            (buttons[1], Action::Stop, "stop"),
+        ] {
+            assert_eq!(
+                strip(&ctx, &mut s, width, pointer(button.center(), true)).1,
+                None
+            );
+            let click = strip(&ctx, &mut s, width, pointer(button.center(), false)).1;
+            assert_eq!(click, Some(action));
+            let doc = s.doc.take().unwrap();
+            assert_eq!(s.execute(action, &doc, &ctx), Some(json!({"op":op})));
+            s.doc = Some(doc);
+            assert_eq!(json!(s.state), before);
+            assert!(s.extensions.pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn narrow_transport_keeps_silence_reachable_in_more_controls() {
+    let ctx = Context::default();
+    let mut s = studio();
+    s.desktop.theme.base.typography.icon = Some(32.);
+    let width = 168.;
+    strip(&ctx, &mut s, width, vec![]);
+    let out = strip(&ctx, &mut s, width, vec![]).0;
+    let more = more_position(&out);
+    assert!(more.x < width);
+    for pressed in [true, false] {
+        strip(&ctx, &mut s, width, pointer(more, pressed));
+    }
+    for _ in 0..3 {
+        strip(&ctx, &mut s, width, vec![]);
+    }
+    let out = strip(&ctx, &mut s, width, vec![]).0;
+    let silence = position(&out, Action::StopSounds.name());
+    assert!(silence.x < width);
+    strip(&ctx, &mut s, width, pointer(silence, true));
+    assert_eq!(
+        strip(&ctx, &mut s, width, pointer(silence, false)).1,
+        Some(Action::StopSounds)
+    );
+}
+
+#[test]
 fn loop_primary_click_toggles_and_secondary_click_edits_shared_bounds() {
     let ctx = Context::default();
     let mut s = studio();

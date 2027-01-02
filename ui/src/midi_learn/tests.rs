@@ -119,6 +119,53 @@ fn learn_arms_at_the_tail_and_ignores_late_replies_focus_loss_and_gaps() {
 }
 
 #[test]
+fn silence_mappings_dispatch_only_the_requested_scope() {
+    let mut studio = Studio::default();
+    let mut view = view();
+    let doc = doc();
+    let ctx = Context::default();
+    for (action_id, request) in [
+        (Action::StopSounds, json!({"op":"stop_sounds"})),
+        (
+            Action::StopTrackSounds,
+            json!({"op":"stop_sounds","track":"keys"}),
+        ),
+    ] {
+        let mut mapping = action();
+        let Target::Action { command, .. } = &mut mapping.target else {
+            unreachable!()
+        };
+        *command = action_id.id().into();
+        mapping.validate().unwrap();
+        for selected in [false, true] {
+            studio.state.track = selected.then(|| "keys".into());
+            view["trackSelected"] = json!(selected);
+            let result = Gestures::default().update(
+                std::slice::from_ref(&mapping),
+                &studio.extensions,
+                &view,
+                &doc,
+                Some(page(&[[0x91, 64, 100]])),
+                Instant::now(),
+            );
+            if action_id == Action::StopTrackSounds && !selected {
+                assert!(result.is_empty());
+            } else {
+                let [Dispatch::Local(local)] = result.as_slice() else {
+                    panic!("Expected a single desktop action")
+                };
+                assert_eq!(*local, action_id);
+                assert_eq!(studio.execute(*local, &doc, &ctx).as_ref(), Some(&request));
+            }
+        }
+        if let Target::Action { args, .. } = &mut mapping.target {
+            *args = json!({"track":"keys"});
+        }
+        assert!(mapping.validate().is_err());
+    }
+}
+
+#[test]
 fn note_velocity_zero_and_cc_crossings_have_one_owner_per_edge() {
     let mut g = Gestures::default();
     let mut m = action();

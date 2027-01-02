@@ -166,6 +166,9 @@ impl Extensions {
     }
 
     pub(crate) fn available(&self, command: &str, context: &Value) -> bool {
+        if command == Action::StopTrackSounds.id() && !actions::can_silence_track(context) {
+            return false;
+        }
         if context["arrangementFocus"] == true
             && context["canDeselectClip"] == false
             && command == Action::Deselect.id()
@@ -646,6 +649,55 @@ mod tests {
             ..Default::default()
         });
         (e, d)
+    }
+
+    #[test]
+    fn silence_shortcuts_follow_factory_scope_rebinding_and_removal() {
+        let mut e = Extensions::default();
+        let mut d = Desktop::default();
+        let all = Action::StopSounds;
+        let track = Action::StopTrackSounds;
+        let ctrl = |k| key(k, true, true, false);
+        let period = || vec![ctrl(Key::Period)];
+        assert_eq!(dispatch(&mut e, &d, &input(), period()), Some(all));
+        assert_eq!(e.hints.action(all), "ctrl+period");
+        assert!(e.hints.action(track).is_empty());
+        assert_eq!(e.hints.action(Action::Play), "space");
+        assert_eq!(e.hints.action(Action::Stop), "home");
+        for field in ["terminalFocus", "textInputFocus"] {
+            let mut view = input();
+            view[field] = json!(true);
+            assert_eq!(dispatch(&mut e, &d, &view, period()), None);
+        }
+        for a in [all, track] {
+            let mut row = Binding {
+                id: "mine".into(),
+                key: "Ctrl+K Ctrl+J".into(),
+                command: a.id().into(),
+                when: "pianoRollFocus".into(),
+                ..Default::default()
+            };
+            let chord = || vec![ctrl(Key::K), ctrl(Key::J)];
+            d = Desktop::load(json!({"keys":[row]})).unwrap();
+            assert_eq!(dispatch(&mut e, &d, &input(), period()), None);
+            assert_eq!(dispatch(&mut e, &d, &input(), chord()), Some(a));
+            assert_eq!(e.hints.action(a), "ctrl+k ctrl+j");
+            let mut view = input();
+            view["trackSelected"] = json!(false);
+            assert_eq!(
+                dispatch(&mut e, &d, &view, chord()),
+                (a == all).then_some(all)
+            );
+            assert!(e.hints.action(track).is_empty());
+            row.args = json!({"track":"keys"});
+            d.keys = vec![row];
+            assert_eq!(dispatch(&mut e, &d, &input(), chord()), None);
+            assert!(e.hints.action(a).is_empty());
+        }
+        let cleared = Desktop::load(json!({"keys":[]})).unwrap();
+        assert_eq!(dispatch(&mut e, &cleared, &input(), period()), None);
+        assert!(e.hints.action(all).is_empty());
+        assert!(e.pending.is_none());
     }
 
     #[test]

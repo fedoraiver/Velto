@@ -7,6 +7,7 @@ pub enum Icon {
     Play,
     Pause,
     Stop,
+    Silence,
     More,
     Grip,
     Close,
@@ -39,6 +40,16 @@ impl Icon {
             }
             Self::Stop => {
                 p.rect_filled(Rect::from_center_size(c, Vec2::splat(10. * scale)), 1, ink);
+            }
+            Self::Silence => {
+                p.rect_filled(Rect::from_min_max(at(-7., -2.5), at(-3., 2.5)), 0, ink);
+                p.add(Shape::convex_polygon(
+                    vec![at(-4., -2.5), at(0., -6.), at(0., 6.), at(-4., 2.5)],
+                    ink,
+                    Stroke::NONE,
+                ));
+                line(at(2., -2.5), at(7., 2.5));
+                line(at(2., 2.5), at(7., -2.5));
             }
             Self::More | Self::Grip => {
                 for d in [-5., 0., 5.] {

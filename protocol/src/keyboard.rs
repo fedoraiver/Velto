@@ -375,6 +375,16 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
     {
         return Err("Close last floating window takes no arguments.".into());
     }
+    // Desktop silence actions choose their scope by ID. Never discard a track
+    // argument and dispatch a global request instead.
+    if a.as_object().is_some_and(|fields| !fields.is_empty())
+        && matches!(
+            actions::resolve(&b.command),
+            Some(actions::Action::StopSounds | actions::Action::StopTrackSounds)
+        )
+    {
+        return Err("Silence shortcuts take no arguments.".into());
+    }
     if let Some(action) = performance(&b.command) {
         return Midi::default()
             .input(action, a, "main", "check")
