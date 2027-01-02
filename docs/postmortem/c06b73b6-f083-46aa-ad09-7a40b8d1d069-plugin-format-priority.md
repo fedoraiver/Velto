@@ -26,10 +26,22 @@ Of five Windows pairs with different filenames, Ample Ethno U, Ample Guitar M, V
 
 ## Inspector request timing
 
-The macOS build at `7174a281` compiled, but the [Inspector placement test](../../ui/src/plugins/placement/tests.rs) expected a request on opening **Plug-in devices**. With a CLAP effect in slot zero, the collapsed [Inspector](../../ui/src/plugins/devices.rs) had already queued `list_plugin_devices` for the parts summary. The test now consumes that request through `take_status_request`, checks that the next idle frame sends no duplicate, delivers the reply and opens the panel without another request. The [network picker frame failure](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.md) was independent. Formatting passed and both reruns are pending.
+The macOS build at `7174a281` compiled, but the [Inspector placement test](../../ui/src/plugins/placement/tests.rs) expected a request on opening **Plug-in devices**. With a CLAP effect in slot zero, the collapsed [Inspector](../../ui/src/plugins/devices.rs) had already queued `list_plugin_devices` for the parts summary. The test now consumes that request through `take_status_request`, checks that the next idle frame sends no duplicate, delivers the reply and opens the panel without another request. The [network picker frame failure](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.md) was independent.
 
 ## Verification
 
 The original simulations passed for all six orders, reset, replacement UIDs, manual links, search and placement. The Ample screenshot's actual class IDs were unavailable.
 
-The updated [product tests](../../ui/src/plugins/placement/products/tests.rs) use the reported IDs with synthetic fingerprints and cover conflicting identities. A read-only comparison against the five catalog pairs confirmed four replacement UIDs and one embedded code. [Browser](../../ui/src/panels/plugin_browser/tests.rs), [placement](../../ui/src/plugins/placement/tests.rs) and [network](../../ui/src/panels/mixer/network/tests.rs) tests check visible labels and the selected format, class and fingerprint. The format and GUI path checks passed. The updated Rust tests, builds and live picker checks on Windows and macOS remain pending integration. This change did not scan or load plug-ins.
+The updated [product tests](../../ui/src/plugins/placement/products/tests.rs) use the reported IDs with synthetic fingerprints and cover conflicting identities. A read-only comparison against the five catalog pairs confirmed four replacement UIDs and one embedded code. [Browser](../../ui/src/panels/plugin_browser/tests.rs), [placement](../../ui/src/plugins/placement/tests.rs) and [network](../../ui/src/panels/mixer/network/tests.rs) tests check visible labels and the selected format, class and fingerprint. The format and GUI path checks passed.
+
+At `d74074f9`, all 45 targeted tests passed on Windows and all 44 passed on macOS. Both runs included the corrected `network_picker_shows_one_product_and_pins_the_first_scanned_format` and `inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements` tests.
+
+On the Windows desktop at `4aa20df3`, **Browser → Plug-ins** showed no format labels in any of these search results.
+
+| Search | Rows | Products |
+| --- | --- | --- |
+| `Analog` | 1 | Analog Lab V |
+| `AGSC` | 1 | Ample Guitar SC |
+| `Ample` | 3 | Ample Ethno U, Ample Guitar M and Ample Guitar SC, once each |
+
+The Windows check left the user's preferences unchanged. Switching through all six priority orders on a live desktop and checking the picker on the macOS desktop remain unverified.
