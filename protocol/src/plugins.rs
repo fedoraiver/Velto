@@ -19,6 +19,8 @@ pub enum PluginFormat {
     Vst3,
     Clap,
     Vst2,
+    Auv2,
+    Auv3,
 }
 
 impl PluginFormat {
@@ -27,6 +29,8 @@ impl PluginFormat {
             Self::Vst3 => "vst3",
             Self::Clap => "clap",
             Self::Vst2 => "vst2",
+            Self::Auv2 => "auv2",
+            Self::Auv3 => "auv3",
         }
     }
 
@@ -35,6 +39,8 @@ impl PluginFormat {
             "vst3" => Some(Self::Vst3),
             "clap" => Some(Self::Clap),
             "vst2" => Some(Self::Vst2),
+            "auv2" => Some(Self::Auv2),
+            "auv3" => Some(Self::Auv3),
             _ => None,
         }
     }
@@ -43,13 +49,23 @@ impl PluginFormat {
         match self {
             Self::Vst2 => "dll",
             Self::Vst3 | Self::Clap => self.key(),
+            Self::Auv2 => "component",
+            Self::Auv3 => "appex",
         }
+    }
+
+    /// Audio Units are discovered through the system registry, never by extension.
+    pub const fn is_audio_unit(self) -> bool {
+        matches!(self, Self::Auv2 | Self::Auv3)
     }
 
     /// Project declarations only. The host verifies the instrument, note input
     /// and requested outputs before admitting a particular instance.
     pub fn supports_instrument_parts(self) -> bool {
-        matches!(self, Self::Vst3 | Self::Vst2 | Self::Clap)
+        matches!(
+            self,
+            Self::Vst3 | Self::Vst2 | Self::Clap | Self::Auv2 | Self::Auv3
+        )
     }
 
     pub fn valid_id(self, id: &str) -> bool {
@@ -61,6 +77,14 @@ impl PluginFormat {
         match self {
             Self::Vst3 => nonzero_hex(32),
             Self::Vst2 => nonzero_hex(8),
+            // AudioComponentDescription type, subtype and manufacturer, in order.
+            Self::Auv2 | Self::Auv3 => {
+                nonzero_hex(24)
+                    && id
+                        .as_bytes()
+                        .chunks_exact(8)
+                        .all(|field| field != b"00000000")
+            }
             Self::Clap => {
                 !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
             }
@@ -72,7 +96,9 @@ impl PluginFormat {
     pub fn plugin_id(self, id: &str) -> String {
         use sha2::{Digest, Sha256};
         match self {
-            Self::Vst3 | Self::Vst2 => format!("{}_{}", self.key(), id.to_ascii_uppercase()),
+            Self::Vst3 | Self::Vst2 | Self::Auv2 | Self::Auv3 => {
+                format!("{}_{}", self.key(), id.to_ascii_uppercase())
+            }
             Self::Clap => format!("clap_{:x}", Sha256::digest(id.as_bytes())),
         }
     }
@@ -120,13 +146,17 @@ impl PluginDevice {
                 PluginFormat::Vst3 => "Expected an instance ID, nonzero VST3 class ID (32 hex digits) and optional SHA-256 fingerprint.",
                 PluginFormat::Vst2 => "Expected an instance ID, nonzero VST2 uniqueID (8 hex digits) and optional SHA-256 fingerprint.",
                 PluginFormat::Clap => "Expected an instance ID, nonblank CLAP ID (up to 256 UTF-8 bytes without control characters) and optional SHA-256 fingerprint.",
+                PluginFormat::Auv2 | PluginFormat::Auv3 => "Expected an instance ID, Audio Unit type, subtype and manufacturer (8 hex digits each, all nonzero) and optional SHA-256 registry metadata fingerprint.",
             }.into());
         }
         Ok(Self {
             instance_id,
             format,
             class_id: match format {
-                PluginFormat::Vst3 | PluginFormat::Vst2 => class_id.to_ascii_uppercase(),
+                PluginFormat::Vst3
+                | PluginFormat::Vst2
+                | PluginFormat::Auv2
+                | PluginFormat::Auv3 => class_id.to_ascii_uppercase(),
                 PluginFormat::Clap => class_id.to_owned(),
             },
             fingerprint: fingerprint.map(str::to_ascii_lowercase),
@@ -375,11 +405,40 @@ mod tests {
     }
 
     #[test]
+    fn audio_unit_identity_requires_three_nonzero_fields_and_includes_the_version() {
+        let cid = "61756d756162636441424344";
+        for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+            assert!(format.is_audio_unit());
+            assert!(format.supports_instrument_parts());
+            let device = PluginDevice::new(format, "keys".into(), cid, None, false).unwrap();
+            assert_eq!(device.class_id, cid.to_ascii_uppercase());
+            assert_eq!(
+                device.plugin_id(),
+                format!("{}_{}", format.key(), device.class_id)
+            );
+            assert_eq!(format.plugin_id(cid), device.plugin_id());
+            assert!(format.valid_id("0000000100000001FFFFFFFF"));
+            for invalid in [
+                "000000006162636441424344",
+                "61756D750000000041424344",
+                "61756D756162636400000000",
+                "61756D75616263644142434G",
+                "61756D75616263644142434",
+                "61756D7561626364414243440",
+            ] {
+                assert!(!format.valid_id(invalid), "{invalid}");
+            }
+        }
+    }
+
+    #[test]
     fn device_and_module_snapshots_require_an_explicit_format() {
         for (format, key, extension) in [
             (PluginFormat::Vst2, "vst2", "dll"),
             (PluginFormat::Vst3, "vst3", "vst3"),
             (PluginFormat::Clap, "clap", "clap"),
+            (PluginFormat::Auv2, "auv2", "component"),
+            (PluginFormat::Auv3, "auv3", "appex"),
         ] {
             assert_eq!(PluginFormat::from_key(key), Some(format));
             assert_eq!(format.key(), key);
