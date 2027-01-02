@@ -62,6 +62,7 @@ fn wrapper_zoom_blocks_all_four_corners_until_the_client_is_confirmed() {
             let hover = r.frame(vec![Event::PointerMoved(pos)]);
             assert_eq!(hover.platform_output.cursor_icon, CursorIcon::Default);
             r.button(pos, true);
+            assert!(!r.frames.preview_gesture(&r.ctx, "fx"));
             let end = pos + vec2(35., 28.);
             r.frame(vec![Event::PointerMoved(end)]);
             let dragged = r.frame(vec![]);
@@ -112,7 +113,13 @@ fn wrapper_zoom_fixed_client_edges_resize_only_the_scrollable_viewport() {
                 CursorIcon::ResizeVertical
             }
         );
-        r.drag(pos, delta);
+        r.button(pos, true);
+        assert!(r.frames.preview_gesture(&r.ctx, "fx"));
+        r.frame(vec![Event::PointerMoved(pos + delta)]);
+        r.frame(vec![]);
+        r.button(pos + delta, false);
+        assert!(!r.frames.preview_gesture(&r.ctx, "fx"));
+        r.settle();
         assert_eq!(r.layout.windows["fx"].rect, expected);
         assert_eq!(r.seen["fx"], body);
     }
@@ -135,6 +142,7 @@ fn wrapper_zoom_rechecks_capability_on_drag_release_and_in_overflow() {
     let start = rect.right_bottom() - Vec2::splat(2.);
     let end = start + vec2(85., 60.);
     r.button(start, true);
+    assert!(r.frames.preview_gesture(&r.ctx, "fx"));
     r.frame(vec![Event::PointerMoved(end)]);
     r.frame(vec![]);
     assert_ne!(r.layout.windows["fx"].rect, rect);

@@ -313,12 +313,42 @@ impl View {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
-    fn permit_native(&mut self, ctx: &Context, revision: u64, area: Option<EditorSurface>) {
+    fn permit_native(
+        &mut self,
+        ctx: &Context,
+        revision: u64,
+        area: Option<EditorSurface>,
+        gesture: bool,
+    ) {
+        // Compare with the most recent target, including in-flight moves.
+        // Opening, waiting for confirmation and revision changes alone never
+        // need a capture. Changes to clipping include intersecting overlays.
+        let changed = self
+            .visible_target()
+            .zip(area.as_ref().filter(|s| s.visible))
+            .is_some_and(|(old, new)| old != new);
+        // A drag payload can paint over the editor without a separate area.
+        let drag_over = egui::DragAndDrop::has_any_payload(ctx)
+            && ctx
+                .pointer_interact_pos()
+                .zip(area.as_ref())
+                .is_some_and(|(pos, s)| {
+                    geometry::contains_pixel(
+                        s,
+                        geometry::pixel_position(pos, ctx.pixels_per_point()),
+                    )
+                });
+        let preview = self.native_active()
+            && (gesture || changed || drag_over)
+            && ctx.input(|i| !crate::widgets::pointer_cancelled(i));
+        if preview {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         // Revoke stale native pixels before queuing a move or an occlusion
         // change. The real child can own keyboard focus instead of egui.
         self.texture.permit_native(
             self.native_active() && self.can_focus(revision, area),
-            ctx.dragged_id().is_some() || egui::DragAndDrop::has_any_payload(ctx),
+            preview,
         );
     }
 
@@ -984,7 +1014,7 @@ impl Wrapper {
         for (id, view) in &mut self.views {
             let area = areas.remove(id);
             #[cfg(all(windows, target_arch = "x86_64"))]
-            view.permit_native(ctx, revision, area);
+            view.permit_native(ctx, revision, area, self.frames.preview_gesture(ctx, id));
             view.dispatch(id, revision, area, |cmd| {
                 self.serial += 1;
                 send(self.serial, cmd)?;

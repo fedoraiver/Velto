@@ -230,6 +230,24 @@ pub(super) fn pixel_position(pos: Pos2, pixels: f32) -> Pos2 {
     egui::pos2(edge(pos.x), edge(pos.y))
 }
 
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(super) fn contains_pixel(surface: &EditorSurface, p: Pos2) -> bool {
+    surface.visible
+        && p.x >= surface.x as f32
+        && p.y >= surface.y as f32
+        && p.x < (surface.x + surface.width as i32) as f32
+        && p.y < (surface.y + surface.height as i32) as f32
+        && !surface.occlusions.as_slice().iter().any(|o| {
+            p.x >= o.left as f32
+                && p.x < o.right as f32
+                && p.y >= o.top as f32
+                && p.y < o.bottom as f32
+        })
+}
+
 fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorSurface> {
     // Round each edge inward so a fractional DPI never puts a native pixel on a control.
     let min = pixel_position(rect.min, pixels);

@@ -104,9 +104,50 @@ impl Layout {
     }
 }
 
-/// Per stream, wait briefly for capture threads from a previous size to
+/// A desktop renews this lease every layout pass that needs composition.
+/// Process-local Instant values cannot be compared across the mapping.
+#[repr(transparent)]
+#[derive(Default)]
+pub struct PreviewDemand(std::sync::atomic::AtomicU64);
+
+impl PreviewDemand {
+    const LEASE_MS: u64 = 500;
+
+    pub fn request(&self, wanted: bool, now_ms: u64) {
+        let until = if wanted {
+            now_ms.saturating_add(Self::LEASE_MS)
+        } else {
+            0
+        };
+        self.0.store(until, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn active(&self, now_ms: u64) -> bool {
+        matches!(
+            self.0.load(Acquire).checked_sub(now_ms),
+            Some(1..=Self::LEASE_MS)
+        )
+    }
+}
+
+#[test]
+fn preview_demand_must_be_renewed_and_can_be_revoked_immediately() {
+    let p = PreviewDemand::default();
+    assert!(!p.active(0));
+    p.request(true, 20);
+    assert!(p.active(519));
+    p.request(true, 500);
+    assert!(p.active(999));
+    assert!(!p.active(1000));
+    p.request(true, 2000);
+    assert!(!p.active(1000));
+    p.request(false, 2001);
+    assert!(!p.active(2001));
+}
+
+/// Per demand interval, wait briefly for capture threads from a previous size to
 /// release their resources. Never wait on a driver or spin on a busy pool.
-/// A successful acquisition authorizes just one capture task for this stream.
+/// A successful acquisition authorizes one capture task until demand ends.
 #[derive(Default)]
 pub struct CaptureAttempts {
     next: Option<std::time::Instant>,

@@ -79,13 +79,25 @@ impl Window {
             after(ui, &mut self.studio, &self.doc);
             if !ui.ctx().will_discard() {
                 let wrapper = &mut self.studio.wrapper;
-                self.surface = wrapper.geometry.finish(ui.ctx()).remove("fx");
-                let view = wrapper.views.get_mut("fx").unwrap();
-                assert!(view.texture.finish(
-                    ui.ctx(),
-                    self.surface.as_mut(),
-                    view.mode == Mode::Native
-                ));
+                #[cfg(windows)]
+                {
+                    assert!(wrapper.dispatch_placements(
+                        ui.ctx(),
+                        self.doc.revision,
+                        |_, _| Ok(())
+                    ));
+                    self.surface = wrapper.views["fx"].visible_target().copied();
+                }
+                #[cfg(not(windows))]
+                {
+                    self.surface = wrapper.geometry.finish(ui.ctx()).remove("fx");
+                    let view = wrapper.views.get_mut("fx").unwrap();
+                    assert!(view.texture.finish(
+                        ui.ctx(),
+                        self.surface.as_mut(),
+                        view.mode == Mode::Native
+                    ));
+                }
             }
         });
         self.tabs = ["Parameters", "Native"].map(|label| {
@@ -687,6 +699,98 @@ fn texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return()
 #[cfg(windows)]
 mod hybrid {
     use super::*;
+
+    fn confirm(w: &mut Window, peer: &Mailbox) {
+        let view = w.studio.wrapper.views.get_mut("fx").unwrap();
+        view.applied = Some(view.pending.take().unwrap().1);
+        view.confirmed = true;
+        w.frame(vec![], true);
+        assert!(peer.presented_native(true));
+        w.frame(vec![], true);
+        w.frame(vec![], true);
+        assert!(peer.native_visible() && !peer.preview_requested());
+    }
+
+    fn without_preview() -> (Window, Mailbox, Rect) {
+        let mut w = Window::new();
+        let size = [640, 320];
+        w.metrics(100, size);
+        for _ in 0..5 {
+            w.frame(vec![], true);
+        }
+        let key = w.surface.unwrap().stream.unwrap();
+        let peer = Mailbox::connect(key.nonce, size, std::process::id()).unwrap();
+        assert!(peer.request_native() && !peer.preview_requested());
+        confirm(&mut w, &peer);
+        assert_eq!(peer.sequence(), 0);
+        let rect = w
+            .ctx
+            .memory(|m| m.area_rect(Id::new(("wrapper-window", "fx"))))
+            .unwrap();
+        (w, peer, rect)
+    }
+
+    #[test]
+    fn only_a_wrapper_gesture_requests_capture_and_release_stops_it_before_confirmation() {
+        let (mut w, peer, rect) = without_preview();
+        let s = w.surface.unwrap();
+        let p = pos2((s.x as f32 + 80.) / PIXELS, (s.y as f32 + 80.) / PIXELS);
+        w.frame(vec![Event::PointerMoved(p), button(p, true)], true);
+        w.frame(vec![Event::PointerMoved(p + vec2(20., 0.))], true);
+        assert!(w.ctx.dragged_id().is_some());
+        assert!(!peer.preview_requested() && peer.native_visible());
+        w.frame(vec![button(p, false)], true);
+        let title = rect.center_top() + vec2(0., 18.);
+        w.frame(vec![Event::PointerMoved(title), button(title, true)], true);
+        assert!(peer.preview_requested() && peer.native_visible());
+        let moved = title + vec2(56., 28.);
+        w.frame(vec![Event::PointerMoved(moved)], true);
+        assert!(peer.preview_requested() && !peer.native_permitted());
+        publish(&peer, 9);
+        assert_eq!(w.frame(vec![], true), Some(9));
+        assert!(peer.preview_requested() && peer.can_composite());
+        let image = w.studio.wrapper.views["fx"].texture.snapshot().unwrap();
+        w.frame(vec![button(moved, false)], true);
+        assert!(!peer.preview_requested() && !peer.native_permitted());
+        confirm(&mut w, &peer);
+        assert_eq!(w.studio.wrapper.views["fx"].texture.snapshot(), Some(image));
+        assert!(inputs(&peer).is_empty());
+    }
+
+    #[test]
+    fn drag_payload_only_requests_capture_inside_the_client() {
+        let (mut w, peer, _) = without_preview();
+        let s = w.surface.unwrap();
+        let inside = pos2((s.x as f32 + 20.) / PIXELS, (s.y as f32 + 20.) / PIXELS);
+        for (p, expected) in [(Pos2::ZERO, false), (inside, true), (Pos2::ZERO, false)] {
+            w.frame_with(vec![Event::PointerMoved(p)], true, |ui, _, _| {
+                egui::DragAndDrop::set_payload(ui.ctx(), 1_u32);
+            });
+            assert_eq!(peer.preview_requested(), expected);
+        }
+        egui::DragAndDrop::clear_payload(&w.ctx);
+    }
+
+    #[test]
+    fn animated_fold_requests_a_preview_then_retires_its_source() {
+        let (mut w, peer, _) = without_preview();
+        w.ctx.global_style_mut(|style| style.animation_time = 0.2);
+        let p = w
+            .ctx
+            .read_response(Id::new(("wrapper-fold", "fx")))
+            .unwrap()
+            .rect
+            .center();
+        w.frame(vec![Event::PointerMoved(p), button(p, true)], true);
+        assert!(peer.preview_requested());
+        publish(&peer, 15);
+        assert_eq!(w.frame(vec![], true), Some(15));
+        let image = w.studio.wrapper.views["fx"].texture.snapshot().unwrap();
+        w.frame(vec![button(p, false)], true);
+        assert!(peer.closed() && !peer.preview_requested());
+        assert!(w.surface.is_none());
+        assert_eq!(w.studio.wrapper.views["fx"].texture.snapshot(), Some(image));
+    }
 
     #[test]
     fn preview_never_takes_navigation_or_clipboard_from_studio() {

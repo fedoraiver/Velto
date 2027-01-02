@@ -21,7 +21,7 @@ const LIMIT: usize = 256 * 1024 * 1024;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 pub const CAPACITY: usize = 128;
 #[cfg(windows)]
-const MAGIC: u32 = 0x5654_5804;
+const MAGIC: u32 = 0x5654_5805;
 #[cfg(not(windows))]
 const MAGIC: u32 = 0x5654_5803;
 

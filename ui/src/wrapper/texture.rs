@@ -51,6 +51,14 @@ struct Live {
     input: Gesture,
 }
 
+#[cfg(windows)]
+impl Drop for Live {
+    fn drop(&mut self) {
+        // A GPU completion can still hold the mailbox after this view leaves.
+        self.channel.request_preview(false);
+    }
+}
+
 struct Pass {
     layer: LayerId,
     rect: Rect,
@@ -203,6 +211,7 @@ impl Client {
     pub(super) fn permit_native(&mut self, confirmed: bool, moving: bool) {
         let interactive = std::mem::take(&mut self.native_client);
         if let Some(live) = &self.live {
+            live.channel.request_preview(moving);
             live.channel.present_layout(velto_plugin_view::Layout {
                 confirmed,
                 interactive,
@@ -303,7 +312,15 @@ impl Client {
             .live
             .as_mut()
             .filter(|live| live.channel.size() == size);
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        #[cfg(windows)]
+        let native_visible = live
+            .as_ref()
+            .is_some_and(|live| live.channel.native_visible());
+        #[cfg(not(windows))]
+        let native_visible = false;
+        if !native_visible {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
         if let Some(live) = live.as_deref_mut() {
             live.update(
                 ui.ctx(),
@@ -336,7 +353,7 @@ impl Client {
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
-        } else {
+        } else if !native_visible {
             ui.put(
                 Rect::from_center_size(rect.center(), Vec2::splat(18.)),
                 egui::Spinner::new(),
@@ -458,7 +475,10 @@ impl Client {
         surface.stream = Some(live.key);
         #[cfg(windows)]
         if live.channel.native_requested() {
-            live.presented = live.channel.native_visible() || live.has_frame();
+            // A move revokes visibility before the first preview may arrive.
+            // Keep the evidence for this size and zoom through that interval.
+            // Only a fresh layout grant can restore native input.
+            live.presented |= live.channel.native_visible() || live.has_frame();
             live.cancel();
             return true;
         }
@@ -489,16 +509,7 @@ impl Client {
             (image.left()..image.right()).contains(&p.x)
                 && (image.top()..image.bottom()).contains(&p.y)
                 && ctx.layer_id_at(pos) == Some(pass.layer)
-                && p.x >= surface.x as f32
-                && p.y >= surface.y as f32
-                && p.x < (surface.x + surface.width as i32) as f32
-                && p.y < (surface.y + surface.height as i32) as f32
-                && !surface.occlusions.as_slice().iter().any(|o| {
-                    p.x >= o.left as f32
-                        && p.x < o.right as f32
-                        && p.y >= o.top as f32
-                        && p.y < o.bottom as f32
-                })
+                && super::geometry::contains_pixel(surface, p)
         };
         let hovered = pass.hover && pass.pointer.is_some_and(inside);
         // Only a final pass over the actual, unoccluded client can

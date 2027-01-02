@@ -60,6 +60,7 @@ struct State {
 
 pub(super) struct Capture {
     state: Arc<State>,
+    thread: thread::JoinHandle<()>,
     watch: Watch,
 }
 
@@ -73,7 +74,7 @@ impl Capture {
         let source = Source::current(frame as usize)?;
         let state = Arc::<State>::default();
         let task = state.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("editor-capture".into())
             .spawn(move || {
                 let _permit = permit;
@@ -89,8 +90,23 @@ impl Capture {
             .ok()?;
         Some(Self {
             state,
+            thread,
             watch: Watch::default(),
         })
+    }
+
+    pub fn stop(&self) {
+        self.state.stop.store(true, Release);
+    }
+
+    // Do not overlap two producers on the same GPU resource, even if a
+    // second gesture starts while the driver is closing the first session.
+    pub fn stopping(&self) -> bool {
+        self.state.stop.load(Acquire)
+    }
+
+    pub fn finished(&self) -> bool {
+        self.thread.is_finished()
     }
 
     pub fn pause(&mut self) {
@@ -126,7 +142,7 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         // Closing or resizing a view must never wait for a GPU driver.
-        self.state.stop.store(true, Release);
+        self.stop();
     }
 }
 
@@ -135,12 +151,19 @@ fn fail() -> Error {
 }
 
 fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>) -> Result<()> {
-    let live = || !state.stop.load(Acquire) && !channel.closed();
+    let live = || {
+        // Expiry is checked here as well as on the owner pump so a stalled
+        // client or an unresponsive plug-in cannot keep WGC active.
+        if !channel.preview_requested() {
+            state.stop.store(true, Release);
+        }
+        !state.stop.load(Acquire)
+    };
     source.capture(
         channel.size(),
         live,
         &state.failed,
-        |device, context, dxgi, pool, size| {
+        |device, context, dxgi, pool, size, refresh_border| {
             let mut staging = None;
             let mut writer = shared::Writer::open(channel, nonce, device, dxgi);
             let mut delivery = Delivery::default();
@@ -149,6 +172,7 @@ fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>
             let mut last_check = started;
             let mut published = false;
             while live() && !state.failed.load(Acquire) {
+                refresh_border();
                 let start = Instant::now();
                 let observed_epoch = state.epoch.load(Acquire);
                 if observed_epoch != epoch {
@@ -193,10 +217,11 @@ fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>
                 }
                 if delivery.deliver(read, || {
                     if let Some(gpu) = writer.as_ref() {
-                        if gpu.valid(context)
-                            && current(channel, state, epoch)
-                            && channel.publish_texture()
-                        {
+                        let valid = gpu.valid(context);
+                        if !current(channel, state, epoch) {
+                            return Ok(None);
+                        }
+                        if valid && channel.publish_texture() {
                             return Ok(Some(0));
                         }
                         // A zero sample is inconclusive. Validate the complete frame
@@ -316,7 +341,7 @@ fn current(channel: &Mailbox, state: &State, epoch: u64) -> bool {
     !state.stop.load(Acquire)
         && !state.failed.load(Acquire)
         && state.epoch.load(Acquire) == epoch
-        && !channel.closed()
+        && channel.preview_requested()
 }
 
 fn publish(

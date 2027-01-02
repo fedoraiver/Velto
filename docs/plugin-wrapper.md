@@ -58,7 +58,7 @@ In **Native**, the percentage menu and corner resizing appear only after Velto v
 
 When zoom is available in **Native**, drag a corner of the floating wrapper to choose a proportional zoom. Release to request the displayed percentage. The percentage menu offers 50% to 200% in steps of 25 percentage points. In a narrow panel, look under **… → Zoom**. In **Parameters**, zoom scales the text and controls within this wrapper.
 
-During a move, resize or fold, Velto can show a **read-only preview** of the editor. A shared GPU texture or a CPU copy can supply the image. If capture stalls, the last image may stay on screen. Without an image, the controls may disappear briefly. Wait for the native window to return at its confirmed position before editing. Clicks on a preview are never replayed.
+During a move, resize or fold, Velto can show a **read-only preview** of the editor. A shared GPU texture or a CPU copy can supply the image. If capture stalls, the last image may stay on screen. Without an image, the controls may disappear briefly. Wait for the native window to return at its confirmed position before editing. Clicks on a preview are never replayed. On Windows, a stationary editor needs no capture session. During a transition, Windows may ask whether to allow capture without a border. You can decline and keep using the editor. A system border may be visible during capture.
 
 Only the main studio supports embedding. Velto clips the native window around panels, menus and other controls above it. Switching apps, hiding the tab, minimizing, opening a modal dialog or covering the editor with unmeasured popups or more than eight regions can hide the window. The device stays running. Return to the tab or dismiss the obstruction to resume.
 

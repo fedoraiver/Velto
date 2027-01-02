@@ -42,7 +42,7 @@ fn native_child_needs_the_exact_confirmed_layout_and_never_relays_egui_events() 
                     view.texture.paint(ui, rect(), &r, size);
                 }
                 assert!(view.texture.finish(&ctx, Some(&mut area), true));
-                view.permit_native(&ctx, 7, Some(area));
+                view.permit_native(&ctx, 7, Some(area), false);
             },
         )
         .drop_without_applying_deltas();
@@ -51,9 +51,11 @@ fn native_child_needs_the_exact_confirmed_layout_and_never_relays_egui_events() 
         worker.native_permitted()
     };
     assert!(!draw(&mut view, s, false));
+    assert!(!worker.preview_requested());
     view.applied = Some(view.target(7, Some(s)));
     view.confirmed = true;
     assert!(draw(&mut view, s, false));
+    assert!(!worker.preview_requested());
     assert!(!draw(&mut view, s, true));
     assert!(draw(&mut view, s, false));
     s.occlusions
@@ -65,11 +67,18 @@ fn native_child_needs_the_exact_confirmed_layout_and_never_relays_egui_events() 
         })
         .unwrap();
     assert!(!draw(&mut view, s, false));
+    assert!(worker.preview_requested());
     view.applied = Some(view.target(7, Some(s)));
     assert!(draw(&mut view, s, false));
+    assert!(!worker.preview_requested());
     s.scroll_x = 8;
     assert!(!draw(&mut view, s, false));
+    assert!(worker.preview_requested());
+    // A delayed GPU completion must not keep a retired request alive.
+    let retained = view.texture.live.as_ref().unwrap().channel.clone();
     view.texture.reset_input();
+    assert!(!worker.closed() && !worker.preview_requested());
+    drop(retained);
     assert!(worker.closed());
 }
 
@@ -126,6 +135,7 @@ fn hybrid_preview_keeps_fresh_images_but_never_routes_input_or_reuses_an_old_gra
             },
         );
         assert_eq!(area.stream, Some(key));
+        assert_eq!(worker.preview_requested(), moving);
         assert_eq!(worker.native_permitted(), grant);
         assert_eq!(worker.can_composite(), !grant);
         assert_eq!(worker.presented_native(true), grant);

@@ -5,8 +5,11 @@
   en: 8b9b50e064644be3
   zh: 53a4c51f270b3192
 /preserve-native-interaction-while-compositing-windows-editor-previews/design-and-recovery:
-  en: 905b892239282dbc
-  zh: 9b1494a77491a94d
+  en: b3152f07ee5cfc2f
+  zh: 0aee4666725f31c1
 /preserve-native-interaction-while-compositing-windows-editor-previews/verification-and-limits:
   en: dc7ffa74080d50b7
   zh: 0c0c3c862100055b
+/preserve-native-interaction-while-compositing-windows-editor-previews/on-demand-capture-and-the-system-border:
+  en: f55db589619632c0
+  zh: 20f01f79480b07a6

@@ -237,6 +237,44 @@ impl Frames {
             .any(|w| w.instance == id && w.fold.hides_body() && w.fold.fraction < 1.)
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn preview_gesture(&self, ctx: &egui::Context, instance: &str) -> bool {
+        if !ctx.input(|i| i.pointer.primary_down() && !crate::widgets::pointer_cancelled(i)) {
+            return false;
+        }
+        // The fold hides its client on release. Ask while the source is
+        // still visible, and only when there will be an animation to paint.
+        if ctx.global_style().animation_time > 0.
+            && ctx
+                .read_response(Id::new(("wrapper-fold", instance)))
+                .is_some_and(|r| r.is_pointer_button_down_on())
+        {
+            return true;
+        }
+        let Some(drag) = ctx.dragged_id().and_then(|id| ctx.read_response(id)) else {
+            return false;
+        };
+        let Some(w) = self.opened.iter().find(|w| w.instance == instance) else {
+            return false;
+        };
+        // A titleless Window starts its move and resize drags at pointer
+        // down. Exclude the body, its controls and the blocked fixed corners.
+        let layer = w.layer();
+        if drag.layer_id != layer || drag.sense != egui::Sense::DRAG {
+            return false;
+        }
+        let Some(body) = ctx.read_response(Id::new(("wrapper-body", instance)).with("background"))
+        else {
+            return false;
+        };
+        if w.zoom_enabled {
+            !body.rect.contains_rect(drag.rect)
+        } else {
+            drag.rect.contains_rect(body.rect)
+                || (0_usize..4).any(|edge| drag.id == layer.id.with("wrapper-edge").with(edge))
+        }
+    }
+
     // Window hit targets and the title are created before the editor body.
     // Resolve each view against this pass's host snapshot, including docked tabs.
     #[cfg(all(windows, target_arch = "x86_64"))]

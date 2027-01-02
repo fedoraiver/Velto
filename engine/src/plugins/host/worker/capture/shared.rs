@@ -24,7 +24,10 @@ impl Writer {
         device: &ID3D11Device,
         dxgi: &IDXGIDevice,
     ) -> Option<Self> {
-        if channel.texture_slot() != Slot::Offered {
+        if !matches!(
+            channel.texture_slot(),
+            Slot::Offered | Slot::Writable | Slot::Ready | Slot::Reading
+        ) {
             return None;
         }
         let result = Self::connect(channel, nonce, device, dxgi);
@@ -47,7 +50,8 @@ impl Writer {
         // plug-in. Open with DXGI pixel access on our capture device.
         unsafe {
             let luid = dxgi.GetAdapter()?.GetDesc()?.AdapterLuid;
-            if !channel.accept_texture(adapter_id(luid.LowPart, luid.HighPart)) {
+            let adapter = adapter_id(luid.LowPart, luid.HighPart);
+            if !channel.accept_texture(adapter) && !channel.resume_texture(adapter) {
                 return Err(fail());
             }
             let texture: ID3D11Texture2D = device.OpenSharedResourceByName(

@@ -45,19 +45,42 @@ impl Direct {
             .is_some_and(|(key, c)| Some(*key) == expected && c.native_visible())
     }
 
+    fn stop_capture(&mut self) {
+        self.attempts = Default::default();
+        if let Some(capture) = &self.capture {
+            capture.stop();
+            if capture.finished() {
+                self.capture = None;
+            }
+        }
+    }
+
     fn update_capture(&mut self, root: HWND) {
-        if let Some((key, channel)) = &self.stream
-            && let Some(permit) = self
-                .attempts
-                .acquire(Instant::now(), surface::CapturePermit::acquire)
+        let Some((key, channel)) = &self.stream else {
+            return;
+        };
+        if !channel.preview_requested() {
+            self.stop_capture();
+            return;
+        }
+        if let Some(capture) = &mut self.capture {
+            if !capture.stopping() {
+                if capture.resume() == Health::Failed {
+                    // A failed session is not retried on every pump.
+                    capture.stop();
+                }
+                return;
+            }
+            if !capture.finished() {
+                return;
+            }
+            self.capture = None;
+        }
+        if let Some(permit) = self
+            .attempts
+            .acquire(Instant::now(), surface::CapturePermit::acquire)
         {
             self.capture = Capture::start(permit, root, channel.clone(), key.nonce);
-        }
-        if let Some(capture) = &mut self.capture
-            && capture.resume() == Health::Failed
-        {
-            // WGC is optional. Keep the native editor and last valid image.
-            self.capture = None;
         }
     }
 
@@ -75,7 +98,13 @@ impl Direct {
                 self.retire();
             }
         }
-        if let Some(c) = &mut self.capture {
+        if !self
+            .stream
+            .as_ref()
+            .is_some_and(|(_, c)| c.preview_requested())
+        {
+            self.stop_capture();
+        } else if let Some(c) = &mut self.capture {
             c.pause();
         }
         if frame(instance) != Some(root) {
@@ -214,6 +243,14 @@ impl Popup {
             Binding::Use => {}
         }
         self.handoff.ready();
+        if !self
+            .direct
+            .stream
+            .as_ref()
+            .is_some_and(|(_, c)| c.preview_requested())
+        {
+            self.direct.stop_capture();
+        }
         let Some(view) = surface::viewport(self.surface, plan, size) else {
             return self.suspend(instance);
         };
@@ -241,6 +278,7 @@ impl Popup {
             && source.foreground()
             && unsafe { IsWindowVisible(root) != 0 }
         {
+            self.direct.stop_capture();
             return true;
         }
         if !self.permitted(plan) {
@@ -332,7 +370,11 @@ impl Popup {
             {
                 return self.suspend(instance);
             }
-            self.direct.update_capture(root);
+            if matches!(source.interaction(), Some(Interaction::Idle)) {
+                self.direct.update_capture(root);
+            } else {
+                self.direct.stop_capture();
+            }
             return true;
         }
         // A transient stack change can race activation. Bound retries so a
@@ -353,12 +395,13 @@ impl Popup {
             return false;
         };
         // Never expose an unclipped frame, even for a single repaint. A
-        // missing image, background application or popup uses a hidden source.
-        if !channel.can_composite()
-            || self.direct.capture.is_none()
+        // A demand may precede the first usable image on this stream. The
+        // desktop must still be foreground and the owned source must be idle.
+        if !channel.preview_requested()
             || !matches!(interaction, Some(Interaction::Idle))
             || unsafe { GetForegroundWindow() } != self.studio.hwnd
         {
+            self.direct.stop_capture();
             return self.suspend(instance);
         }
         channel.presented_native(false);

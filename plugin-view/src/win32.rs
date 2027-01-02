@@ -7,8 +7,8 @@ pub use region::Region;
 use std::sync::{
     Arc,
     atomic::{
-        AtomicBool,
-        Ordering::{Acquire, Release},
+        AtomicBool, AtomicU8,
+        Ordering::{AcqRel, Acquire, Release},
     },
 };
 use windows::{
@@ -18,6 +18,7 @@ use windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
+    Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
         Foundation::{E_FAIL, HMODULE, HWND},
         Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
@@ -32,6 +33,81 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{Input::Ime::*, WindowsAndMessaging::*},
 };
+
+/// Both processes use the same monotonic clock, including across suspend.
+pub fn tick_ms() -> u64 {
+    // SAFETY: this reads system uptime and takes no pointers.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+const NEW: u8 = 0;
+const PENDING: u8 = 1;
+const ALLOWED: u8 = 2;
+const DEFAULT_BORDER: u8 = 3;
+
+// One consent request per worker. Never keep an HWND or a session alive
+// through the permission dialog. Windows still owns the final border policy.
+static BORDER: AtomicU8 = AtomicU8::new(NEW);
+
+fn request_borderless() {
+    if BORDER
+        .compare_exchange(NEW, PENDING, AcqRel, Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let result = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+        .and_then(|access| {
+            access.when(|status| {
+                BORDER.store(
+                    if matches!(status, Ok(AppCapabilityAccessStatus::Allowed)) {
+                        ALLOWED
+                    } else {
+                        DEFAULT_BORDER
+                    },
+                    Release,
+                );
+            })
+        });
+    if result.is_err() {
+        BORDER.store(DEFAULT_BORDER, Release);
+    }
+}
+
+#[derive(Default)]
+struct BorderPolicy(bool);
+
+impl BorderPolicy {
+    fn update(&mut self, access: u8, remove: impl FnOnce() -> Result<()>) {
+        if !self.0 && access == ALLOWED {
+            self.0 = true;
+            // Older builds, policy, or a concurrent capture may require a
+            // border. Leave the OS default in place if the request fails.
+            let _ = remove();
+        }
+    }
+}
+
+#[test]
+fn borderless_requires_consent_and_never_retries_a_refused_setter() {
+    let mut policy = BorderPolicy::default();
+    for state in [NEW, PENDING, DEFAULT_BORDER] {
+        policy.update(state, || panic!("no permission"));
+    }
+    let mut attempts = 0;
+    policy.update(ALLOWED, || {
+        attempts += 1;
+        Err(fail())
+    });
+    policy.update(ALLOWED, || panic!("already tried"));
+    let mut next = BorderPolicy::default();
+    next.update(ALLOWED, || {
+        attempts += 1;
+        Ok(())
+    });
+    next.update(ALLOWED, || panic!("already applied"));
+    assert_eq!(attempts, 2);
+}
 
 fn fail() -> Error {
     Error::from(E_FAIL)
@@ -92,6 +168,7 @@ impl Source {
             &IDXGIDevice,
             &Direct3D11CaptureFramePool,
             SizeInt32,
+            &mut dyn FnMut(),
         ) -> Result<()>,
     ) -> Result<()> {
         if !(1..=16384).contains(&width)
@@ -168,9 +245,21 @@ impl Source {
         if !live() || failed.load(Acquire) || !self.valid() {
             return Err(fail());
         }
+        // The callback only changes the permission flag. Set the property on
+        // the capture MTA, whether consent arrives now or after StartCapture.
+        let mut policy = BorderPolicy::default();
+        let mut refresh_border =
+            || policy.update(BORDER.load(Acquire), || session.SetIsBorderRequired(false));
+        if session.IsBorderRequired().is_ok() {
+            request_borderless();
+            refresh_border();
+        }
+        if !live() || failed.load(Acquire) || !self.valid() {
+            return Err(fail());
+        }
         session.StartCapture()?;
 
-        consume(&device, &context, &dxgi, &pool, size)
+        consume(&device, &context, &dxgi, &pool, size, &mut refresh_border)
     }
 }
 
