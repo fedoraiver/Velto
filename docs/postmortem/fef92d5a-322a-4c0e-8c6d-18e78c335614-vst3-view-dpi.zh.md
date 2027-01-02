@@ -20,4 +20,6 @@ Windows 的五项原生构建和回归检查均通过。内存中的[编辑器�
 
 ### 后续独立复验发现的限制
 
-Windows 上的 `81d200e3` 使用与 `24adf2bf` 同源码的正式桥接库。在全新隔离工程中，第 8 轨的 Analog Lab V VST3 已加载，MCP 报告 `editor_open=true`，`WindowFromPoint` 命中 JUCE。首次滚动前，用 `GetDC(NULL)` 和 `BitBlt` 从实屏采样 1800 × 1050 区域，即使加上 `CAPTUREBLT` 也只能看到 Studio 底色。此前能成功拖动旋钮的旧桥接库也复现了空白画面。新实例直接打开 External 时一片纯白。隔离试验桥的三个独立工作进程分别全程使用 PMv2 144 DPI、在 `createView` 后切换到 96 DPI、从 `createView` 开始使用 96 DPI。每次两个可见 JUCE 层的尺寸都符合预期，直接打开 External 却均为白屏。画面显示仍不稳定，现有证据无法将空白归因于 DPI、参数队列、驱动或插件内部实现。
+Windows 上的 `81d200e3` 使用与 `24adf2bf` 同源码的正式桥接库。在全新隔离工程中，第 8 轨的 Analog Lab V VST3 已加载，MCP 报告 `editor_open=true`，`WindowFromPoint` 命中 JUCE。首次滚动前，用 `GetDC(NULL)` 和 `BitBlt` 采样桌面上 1800 × 1050 的区域，即使加上 `CAPTUREBLT` 也只捕获到 Studio 底色。此前能成功拖动旋钮的旧桥接库也捕获到空白图像。新实例直接打开 External 时，捕获图像为纯白。隔离试验桥的三个独立工作进程分别全程使用 PMv2 144 DPI、在 `createView` 后切换到 96 DPI、从 `createView` 开始使用 96 DPI。每次两个可见 JUCE 层的尺寸都符合预期，三次直接打开 External 的捕获图像均为纯白。
+
+**捕获图像为空，不能判定物理显示器上也为空。** 使用正式 DLL `24adf2bf` 和 Rust 构建 `d6cdabb0` 独立复验两次，MCP 对 VST2 和 VST3 均报告 `editor_open=true`。两者的 External 客户区经桌面 GDI 采样均为纯白，Windows Graphics Capture（WGC）捕获的 VST3 窗口中心 650 × 400 区域也为纯白。独立的 Win32 OpenGL 对照窗口未加载 Velto 或插件，在前台逐帧变色。交换缓冲区后，`GL_FRONT` 回读为 RGBA (158, 0, 191, 255)，无 GL 错误，桌面 `GetPixel` 和按 HWND 捕获的 WGC 却均返回白色。仅改用 GDI 填充后，两种方法均读到预期的 RGB (127, 0, 191)。全程未更改系统设置。插件在物理显示器上的实际画面仍须独立核验，现有结果无法确认问题已解决，也无法归因于 DPI、参数队列、厂商或驱动。
