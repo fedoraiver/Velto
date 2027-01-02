@@ -1,66 +1,32 @@
 //! An embedded CLAP view keeps its own keystrokes. Only the worker main
 //! thread owns the frame. Host callbacks merely post bounded requests.
 use super::{Handle, Host};
+#[cfg(target_os = "macos")]
+use crate::plugins::clap_ffi::CLAP_WINDOW_API_COCOA as PLATFORM;
+#[cfg(windows)]
+use crate::plugins::clap_ffi::CLAP_WINDOW_API_WIN32 as PLATFORM;
+pub(super) use crate::plugins::clap_ffi::clap_plugin_gui as Api;
+use crate::plugins::clap_ffi::{
+    clap_host_gui as HostApi, clap_window as Parent, clap_window__bindgen_ty_1 as View,
+};
 use std::{
-    ffi::{c_char, c_void},
+    ffi::c_void,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-#[cfg(windows)]
-const PLATFORM: &std::ffi::CStr = c"win32";
-#[cfg(target_os = "macos")]
-const PLATFORM: &std::ffi::CStr = c"cocoa";
-
-#[repr(C)]
-struct Parent {
-    api: *const c_char,
-    view: *mut c_void,
-}
-
-type ViewCall = unsafe extern "C" fn(Handle) -> bool;
-type Unused = Option<unsafe extern "C" fn()>;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Api {
-    supports: Option<unsafe extern "C" fn(Handle, *const c_char, bool) -> bool>,
-    preferred: Unused,
-    create: Option<unsafe extern "C" fn(Handle, *const c_char, bool) -> bool>,
-    destroy: Option<unsafe extern "C" fn(Handle)>,
-    scale: Option<unsafe extern "C" fn(Handle, f64) -> bool>,
-    size: Option<unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> bool>,
-    can_resize: Option<ViewCall>,
-    hints: Unused,
-    adjust: Option<unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> bool>,
-    set_size: Option<unsafe extern "C" fn(Handle, u32, u32) -> bool>,
-    parent: Option<unsafe extern "C" fn(Handle, *const Parent) -> bool>,
-    transient: Unused,
-    title: Unused,
-    show: Option<ViewCall>,
-    hide: Option<ViewCall>,
-}
 
 impl Api {
     pub(super) fn supported(&self, plugin: Handle) -> bool {
         // SAFETY: called only after plugin.init on the owning thread.
         self.create.is_some()
             && self.destroy.is_some()
-            && self.size.is_some()
-            && self.parent.is_some()
+            && self.get_size.is_some()
+            && self.set_parent.is_some()
             && self.show.is_some()
             && self.hide.is_some()
             && self
-                .supports
+                .is_api_supported
                 .is_some_and(|f| unsafe { f(plugin, PLATFORM.as_ptr(), false) })
     }
-}
-
-#[repr(C)]
-struct HostApi {
-    hints: extern "C" fn(*const Host),
-    resize: unsafe extern "C" fn(*const Host, u32, u32) -> bool,
-    show: extern "C" fn(*const Host) -> bool,
-    hide: unsafe extern "C" fn(*const Host) -> bool,
-    closed: unsafe extern "C" fn(*const Host, bool),
 }
 
 #[derive(Default)]
@@ -72,7 +38,7 @@ pub(super) struct Requests {
 
 unsafe fn requests<'a>(host: *const Host) -> &'a Requests {
     // SAFETY: CLAP passes the host from create. Its stable allocation outlives destroy.
-    unsafe { &(*(*host).data.cast::<super::Requests>()).view }
+    unsafe { &(*(*host).host_data.cast::<super::Requests>()).view }
 }
 
 extern "C" fn hints(_: *const Host) {}
@@ -109,11 +75,11 @@ unsafe extern "C" fn resize(host: *const Host, w: u32, h: u32) -> bool {
 }
 pub(super) fn host() -> *const c_void {
     static API: HostApi = HostApi {
-        hints,
-        resize,
-        show,
-        hide,
-        closed,
+        resize_hints_changed: Some(hints),
+        request_resize: Some(resize),
+        request_show: Some(show),
+        request_hide: Some(hide),
+        closed: Some(closed),
     };
     (&raw const API).cast()
 }

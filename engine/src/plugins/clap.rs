@@ -1,5 +1,9 @@
-//! CLAP 1.x native entry and factory ABI (free-audio/clap, include/clap).
 //! Only the scanner and the approved hosting child can open a module.
+use super::clap_ffi::{
+    CLAP_PLUGIN_FACTORY_ID, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_INSTRUMENT,
+    CLAP_VERSION_MAJOR, clap_plugin_descriptor as Descriptor, clap_plugin_entry as Entry,
+    clap_plugin_factory as Factory,
+};
 use super::library::Library;
 use super::{MAX_CLASSES, PluginClass, PluginFormat, Scan, valid};
 use std::{
@@ -7,43 +11,10 @@ use std::{
     path::Path,
 };
 use velto_protocol::plugins::{PluginRole, ScanStage};
-#[repr(C)]
-struct Entry {
-    version: [u32; 3],
-    init: Option<unsafe extern "C" fn(*const c_char) -> bool>,
-    deinit: Option<unsafe extern "C" fn()>,
-    factory: Option<unsafe extern "C" fn(*const c_char) -> *const Factory>,
-}
-
-#[repr(C)]
-struct Factory {
-    count: Option<unsafe extern "C" fn(*const Factory) -> u32>,
-    get: Option<unsafe extern "C" fn(*const Factory, u32) -> *const Descriptor>,
-    create:
-        Option<unsafe extern "C" fn(*const Factory, *const c_void, *const c_char) -> *const c_void>,
-}
-
-#[repr(C)]
-struct Descriptor {
-    version: [u32; 3],
-    id: *const c_char,
-    name: *const c_char,
-    vendor: *const c_char,
-    url: *const c_char,
-    manual_url: *const c_char,
-    support_url: *const c_char,
-    plugin_version: *const c_char,
-    description: *const c_char,
-    features: *const *const c_char,
-}
-
-const _: () = assert!(
-    size_of::<Entry>() == 40 && size_of::<Factory>() == 24 && size_of::<Descriptor>() == 88
-);
 
 pub(super) struct Module {
     _library: Library,
-    deinit: Option<unsafe extern "C" fn()>,
+    entry: Entry,
     factory: *const Factory,
 }
 
@@ -51,9 +22,7 @@ impl Drop for Module {
     fn drop(&mut self) {
         // SAFETY: only successful initialization installs the matching callback.
         unsafe {
-            if let Some(deinit) = self.deinit {
-                deinit();
-            }
+            (self.entry.deinit.unwrap())();
         }
     }
 }
@@ -88,8 +57,12 @@ unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
             return role;
         }
         let next = match unsafe { string(ptr) }.as_deref() {
-            Ok("instrument") => PluginRole::Instrument,
-            Ok("audio-effect") => PluginRole::Effect,
+            Ok(s) if s.as_bytes() == CLAP_PLUGIN_FEATURE_INSTRUMENT.to_bytes() => {
+                PluginRole::Instrument
+            }
+            Ok(s) if s.as_bytes() == CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.to_bytes() => {
+                PluginRole::Effect
+            }
             Ok("") | Err(_) => return PluginRole::Unknown,
             _ => continue,
         };
@@ -133,26 +106,30 @@ impl Module {
         // owns its library through deinit, including on factory errors.
         unsafe {
             let symbol = library.get(c"clap_entry").ok_or("Missing clap_entry")?;
-            let mut module = Self {
-                _library: library,
-                deinit: None,
-                factory: std::ptr::null(),
-            };
-            let entry = &*(symbol as *const Entry);
-            if entry.version[0] != 1 {
+            let entry = &*symbol.cast::<Entry>();
+            if entry.clap_version.major != CLAP_VERSION_MAJOR {
                 return Err("Expected CLAP 1.x entry".into());
             }
-            let deinit = entry.deinit.ok_or("Missing CLAP deinit")?;
+            entry.deinit.ok_or("Missing CLAP deinit")?;
             stage(ScanStage::Initializing);
             if !(entry.init.ok_or("Missing CLAP init")?)(path.as_ptr()) {
                 return Err("CLAP initialization failed".into());
             }
-            module.deinit = Some(deinit);
+            let mut module = Self {
+                _library: library,
+                entry: *entry,
+                factory: std::ptr::null(),
+            };
             stage(ScanStage::Factory);
-            module.factory =
-                (entry.factory.ok_or("Missing CLAP get_factory")?)(c"clap.plugin-factory".as_ptr());
+            module.factory = (entry.get_factory.ok_or("Missing CLAP get_factory")?)(
+                CLAP_PLUGIN_FACTORY_ID.as_ptr(),
+            )
+            .cast();
             let factory = module.factory.as_ref().ok_or("Missing CLAP factory")?;
-            if factory.count.is_none() || factory.get.is_none() || factory.create.is_none() {
+            if factory.get_plugin_count.is_none()
+                || factory.get_plugin_descriptor.is_none()
+                || factory.create_plugin.is_none()
+            {
                 return Err("Incomplete CLAP factory".into());
             }
             Ok(module)
@@ -164,14 +141,14 @@ impl Module {
         // the module is initialized. Enumeration never creates an instance.
         unsafe {
             let factory = &*self.factory;
-            let count = factory.count.unwrap()(factory);
+            let count = factory.get_plugin_count.unwrap()(factory);
             if count > MAX_CLASSES as u32 {
                 return Err("CLAP factory exceeds 4096 descriptors".into());
             }
             let mut classes = Vec::new();
             let mut ids = std::collections::HashSet::new();
             for index in 0..count {
-                let d = factory.get.unwrap()(factory, index)
+                let d = factory.get_plugin_descriptor.unwrap()(factory, index)
                     .as_ref()
                     .ok_or("Missing CLAP descriptor")?;
                 let mut class = PluginClass {
@@ -181,7 +158,7 @@ impl Module {
                     name: string(d.name)?,
                     vendor: string(d.vendor)?,
                 };
-                if d.version[0] != 1
+                if d.clap_version.major != CLAP_VERSION_MAJOR
                     || !valid(PluginFormat::Clap, &class)
                     || !ids.insert(class.cid.clone())
                 {
@@ -210,12 +187,13 @@ impl Module {
         host: *const c_void,
     ) -> Result<*const c_void, String> {
         let id = CString::new(id).map_err(|e| e.to_string())?;
-        let instance =
-            unsafe { ((*self.factory).create.unwrap())(self.factory, host, id.as_ptr()) };
+        let instance = unsafe {
+            ((*self.factory).create_plugin.unwrap())(self.factory, host.cast(), id.as_ptr())
+        };
         if instance.is_null() {
             return Err("CLAP factory refused the selected descriptor".into());
         }
-        Ok(instance)
+        Ok(instance.cast())
     }
 }
 
@@ -223,7 +201,7 @@ impl Module {
 pub(super) unsafe fn instance_role(descriptor: *const c_void, id: &str) -> Option<PluginRole> {
     unsafe {
         let d = descriptor.cast::<Descriptor>().as_ref()?;
-        if d.version[0] != 1 || string(d.id).ok()? != id {
+        if d.clap_version.major != CLAP_VERSION_MAJOR || string(d.id).ok()? != id {
             return None;
         }
         Some(descriptor_role(d.features))
@@ -235,14 +213,14 @@ fn clap_instance_role_requires_the_exact_descriptor_and_supported_version() {
     use std::ptr::null;
     let features = [c"instrument".as_ptr(), null()];
     let mut descriptor = Descriptor {
-        version: [1, 2, 11],
+        clap_version: super::clap_ffi::VERSION,
         id: c"org.example.keys".as_ptr(),
         name: null(),
         vendor: null(),
         url: null(),
         manual_url: null(),
         support_url: null(),
-        plugin_version: null(),
+        version: null(),
         description: null(),
         features: features.as_ptr(),
     };
@@ -255,7 +233,7 @@ fn clap_instance_role_requires_the_exact_descriptor_and_supported_version() {
         Some(PluginRole::Instrument)
     );
     assert_eq!(role(&descriptor, "org.example.Keys"), None);
-    descriptor.version[0] = 2;
+    descriptor.clap_version.major = 2;
     assert_eq!(role(&descriptor, "org.example.keys"), None);
 }
 

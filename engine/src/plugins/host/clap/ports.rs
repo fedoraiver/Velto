@@ -1,14 +1,14 @@
 //! Validate declarations while the instance is inactive. Port IDs identify
 //! declarations. Process buffers and note events use the enumeration index.
-use super::abi::{AudioPort, Expression, Header, Midi, Note, NotePort};
+use super::abi::{AudioPort, Expression, Header, Midi, Note, NotePort, ffi};
 use crate::plugins::host::shared;
 use std::ffi::CStr;
 use velto_protocol::plugins::PluginRole;
 
-const MAIN: u32 = 1;
-const CLAP: u32 = 1;
-const MIDI: u32 = 2;
-const MPE: u32 = 4;
+const MAIN: u32 = ffi::CLAP_AUDIO_PORT_IS_MAIN as u32;
+const CLAP: u32 = ffi::CLAP_NOTE_DIALECT_CLAP as u32;
+const MIDI: u32 = ffi::CLAP_NOTE_DIALECT_MIDI as u32;
+const MPE: u32 = ffi::CLAP_NOTE_DIALECT_MIDI_MPE as u32;
 pub(super) const DIALECTS: u32 = CLAP | MIDI | MPE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ impl AudioPort {
         kind: &CStr,
     ) -> Result<Declaration, String> {
         let side = direction(input);
-        if self.id == u32::MAX {
+        if self.id == ffi::CLAP_INVALID_ID {
             return Err(format!("Invalid CLAP {side} port ID at index {index}"));
         }
         let main = self.flags & MAIN != 0;
@@ -106,10 +106,13 @@ impl AudioPort {
         if !input && index == 0 && !main {
             return Err("CLAP output port 0 must be marked main".into());
         }
-        let channels = self.channels;
-        if !matches!(channels, 1 | 2)
-            || (!kind.is_empty() && kind != if channels == 1 { c"mono" } else { c"stereo" })
-        {
+        let channels = self.channel_count;
+        let expected = if channels == 1 {
+            ffi::CLAP_PORT_MONO
+        } else {
+            ffi::CLAP_PORT_STEREO
+        };
+        if !matches!(channels, 1 | 2) || (!kind.is_empty() && kind != expected) {
             return Err(format!(
                 "Unsupported CLAP {side} port {index} with {channels} channels. Expected mono or stereo with a matching port type"
             ));
@@ -130,13 +133,15 @@ pub(super) enum NoteTarget {
 
 impl Note {
     pub(super) fn new(port: i16, note: &shared::Note) -> Self {
+        let kind = if note.kind == shared::Note::OFF {
+            ffi::CLAP_EVENT_NOTE_OFF
+        } else {
+            ffi::CLAP_EVENT_NOTE_ON
+        };
         Self {
-            header: Header::new::<Self>(
-                u16::from(note.kind == shared::Note::OFF),
-                note.offset.into(),
-            ),
+            header: Header::new::<Self>(kind as u16, note.offset.into()),
             note_id: note.id,
-            port,
+            port_index: port,
             channel: note.channel.into(),
             key: note.key.into(),
             velocity: f64::from(note.velocity) / 127.,
@@ -148,16 +153,31 @@ impl Expression {
     pub(super) fn visit(port: i16, note: &shared::Note, mut emit: impl FnMut(Self)) {
         use shared::Note as Event;
         for (flag, expression_id, value) in [
-            (Event::BEND, 2, f64::from(note.bend) / 4096.),
-            (Event::PRESSURE, 6, f64::from(note.pressure) / 127.),
-            (Event::SLIDE, 5, f64::from(note.slide) / 127.),
+            (
+                Event::BEND,
+                ffi::CLAP_NOTE_EXPRESSION_TUNING,
+                f64::from(note.bend) / 4096.,
+            ),
+            (
+                Event::PRESSURE,
+                ffi::CLAP_NOTE_EXPRESSION_PRESSURE,
+                f64::from(note.pressure) / 127.,
+            ),
+            (
+                Event::SLIDE,
+                ffi::CLAP_NOTE_EXPRESSION_BRIGHTNESS,
+                f64::from(note.slide) / 127.,
+            ),
         ] {
             if note.flags & flag != 0 {
                 emit(Self {
-                    header: Header::new::<Self>(4, note.offset.into()),
-                    expression_id,
+                    header: Header::new::<Self>(
+                        ffi::CLAP_EVENT_NOTE_EXPRESSION as u16,
+                        note.offset.into(),
+                    ),
+                    expression_id: expression_id as i32,
                     note_id: note.id,
-                    port,
+                    port_index: port,
                     channel: note.channel.into(),
                     key: note.key.into(),
                     value,
@@ -170,8 +190,8 @@ impl Expression {
 impl Midi {
     pub(super) fn new(port: u16, offset: u16, data: [u8; 3]) -> Self {
         Self {
-            header: Header::new::<Self>(10, offset.into()),
-            port,
+            header: Header::new::<Self>(ffi::CLAP_EVENT_MIDI as u16, offset.into()),
+            port_index: port,
             data,
         }
     }
@@ -196,7 +216,9 @@ impl NoteTarget {
         let mut target = None;
         for index in 0..inputs {
             let port = get(index)?;
-            if port.id == u32::MAX || port.supported == 0 {
+            let supported = port.supported_dialects;
+            let preferred = port.preferred_dialect;
+            if port.id == ffi::CLAP_INVALID_ID || supported == 0 {
                 return Err(format!("Invalid CLAP note input at index {index}"));
             }
             ids.push(port.id);
@@ -205,9 +227,9 @@ impl NoteTarget {
             if !instrument || target.is_some() {
                 continue;
             }
-            let midi = port.supported & (MIDI | MPE) != 0;
-            if port.supported & CLAP != 0
-                && !(matches!(port.preferred, MIDI | MPE) && port.supported & port.preferred != 0)
+            let midi = supported & (MIDI | MPE) != 0;
+            if supported & CLAP != 0
+                && !(matches!(preferred, MIDI | MPE) && supported & preferred != 0)
                 && let Ok(index) = i16::try_from(index)
             {
                 target = Some(Self::Clap(index));

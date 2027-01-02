@@ -12,6 +12,13 @@ use std::ptr::null_mut;
 
 type Plane = [f32; FRAMES];
 const BUDGET: usize = 64 * 1024 * 1024;
+const EMPTY: Audio = Audio {
+    data32: null_mut(),
+    data64: null_mut(),
+    channel_count: 0,
+    latency: 0,
+    constant_mask: 0,
+};
 
 #[derive(Clone, Copy)]
 enum Route {
@@ -158,7 +165,7 @@ impl Buffers {
         drop(buses);
         check_budget(auxiliary, channels - main_channels)?;
         let mut audio = reserve(total)?;
-        audio.resize_with(total, Audio::default);
+        audio.resize(total, EMPTY);
         let mut pointers = reserve(channels)?;
         pointers.resize(channels, null_mut());
         let mut planes = reserve(channels)?;
@@ -217,8 +224,8 @@ impl Buffers {
         for (port, audio) in self.ports.iter().zip(&mut self.audio) {
             *audio = Audio {
                 data32: pointers.wrapping_add(port.first),
-                channels: port.channels as u32,
-                ..Default::default()
+                channel_count: port.channels as u32,
+                ..EMPTY
             };
         }
         let (inputs, outputs) = self.audio.split_at_mut(self.inputs);

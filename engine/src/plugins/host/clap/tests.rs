@@ -21,9 +21,9 @@ fn audio(index: u32, channels: u32) -> AudioPort {
         id: 100_000 - index,
         name: [0; 256],
         flags: u32::from(index == 0),
-        channels,
-        kind: std::ptr::null(),
-        pair: u32::MAX,
+        channel_count: channels,
+        port_type: std::ptr::null(),
+        in_place_pair: u32::MAX,
     }
 }
 
@@ -134,8 +134,14 @@ fn clap_ports_sparse_mono_and_stereo_share_only_the_packet_slots() {
     assert!(buffers.prepare(shared::FRAMES + 1, &main, &aux).is_none());
     let (inputs, outputs) = buffers.prepare(1, &main, &aux).unwrap();
     assert_eq!((inputs.len(), outputs.len()), (513, 1025));
-    assert_eq!((inputs[257].channels, outputs[33].channels), (1, 1));
-    assert_eq!((inputs[512].channels, outputs[1024].channels), (2, 2));
+    assert_eq!(
+        (inputs[257].channel_count, outputs[33].channel_count),
+        (1, 1)
+    );
+    assert_eq!(
+        (inputs[512].channel_count, outputs[1024].channel_count),
+        (2, 2)
+    );
     // SAFETY: each returned data32 array has one live pointer per declared
     // channel. Only inspect the first scalar in these worker-owned planes.
     unsafe {
@@ -210,11 +216,11 @@ fn clap_ports_instrument_keeps_a_paired_non_main_input_silent() {
         if input {
             port.id = 32768;
             port.flags = 0;
-            port.pair = 1;
+            port.in_place_pair = 1;
         } else {
             port.id = index + 1;
             if index == 0 {
-                port.pair = 32768;
+                port.in_place_pair = 32768;
             }
         }
         port.validate(input, index, c"stereo")
@@ -225,7 +231,7 @@ fn clap_ports_instrument_keeps_a_paired_non_main_input_silent() {
     for _ in 0..2 {
         let (inputs, outputs) = buffers.prepare(shared::FRAMES, &main, &aux).unwrap();
         assert_eq!((inputs.len(), outputs.len()), (1, 3));
-        assert_eq!(inputs[0].channels, 2);
+        assert_eq!(inputs[0].channel_count, 2);
         // SAFETY: each stereo port has two owned planes of FRAMES samples.
         // Dirty the private input planes to check the next block's reset.
         unsafe {
@@ -272,7 +278,7 @@ fn clap_ports_silent_instrument_inputs_still_enforce_wiring_flags_and_types() {
                     port.flags = 0;
                 } else if input {
                     port.flags = flags;
-                    port.channels = channels;
+                    port.channel_count = channels;
                     port.id = id;
                 }
                 port.validate(input, index, c"")
@@ -324,8 +330,8 @@ fn clap_ports_output_only_slots_never_feed_unwired_inputs() {
 fn note_port(id: u32, supported: u32, preferred: u32) -> NotePort {
     NotePort {
         id,
-        supported,
-        preferred,
+        supported_dialects: supported,
+        preferred_dialect: preferred,
         name: [0; 256],
     }
 }
@@ -454,11 +460,11 @@ fn clap_ports_note_and_midi_records_preserve_all_sixteen_channels() {
             };
             let note = Note::new(42, &source);
             assert_eq!(
-                (note.port, note.channel, note.note_id),
+                (note.port_index, note.channel, note.note_id),
                 (42, i16::from(channel), 37)
             );
             assert_eq!(
-                (note.header.time, note.header.kind),
+                (note.header.time, note.header.type_),
                 (127, u16::from(1 - on))
             );
             let mut message = None;
@@ -467,8 +473,8 @@ fn clap_ports_note_and_midi_records_preserve_all_sixteen_channels() {
             }));
             let midi = message.unwrap();
             let status = if on == 1 { 0x90 } else { 0x80 };
-            assert_eq!(midi.port, u16::MAX);
-            assert_eq!((midi.header.time, midi.header.kind), (127, 10));
+            assert_eq!(midi.port_index, u16::MAX);
+            assert_eq!((midi.header.time, midi.header.type_), (127, 10));
             assert_eq!(midi.data, [status | channel, 127, 127]);
         }
     }
@@ -492,8 +498,11 @@ fn mpe_clap_preserves_the_occurrence_and_native_expression_units() {
         note.kind = kind;
         let mut changes = Vec::new();
         abi::Expression::visit(9, &note, |e| {
-            assert_eq!((e.header.kind, e.header.time), (4, 37));
-            assert_eq!((e.port, e.channel, e.key, e.note_id), (9, 15, 60, 54321));
+            assert_eq!((e.header.type_, e.header.time), (4, 37));
+            assert_eq!(
+                (e.port_index, e.channel, e.key, e.note_id),
+                (9, 15, 60, 54321)
+            );
             changes.push((e.expression_id, e.value));
         });
         assert_eq!(changes, [(2, -2.), (6, 1.), (5, 64. / 127.)]);
