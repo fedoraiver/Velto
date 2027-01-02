@@ -20,9 +20,9 @@ These checks use simulated frames. Real WGC and GPU synchronization, capture ind
 
 ## On-demand capture and the system border
 
-A user reported a pink outline around a stationary Ample Guitar M editor. Each successful native placement used to call the capture path, so a session could remain open even while nothing moved. The screenshot alone cannot identify which capture client caused the outline.
+A user reported a pink outline around a stationary Ample Guitar M editor. Each successful native placement used to call the capture path, so a session could remain open even while nothing moved. The screenshot shows the outline. It cannot establish whether capture caused it or identify its source.
 
-The [desktop](../../ui/src/wrapper.rs) now requests a short lease per wrapper. Stable layout or retiring the view revokes it. The capture thread checks the 500 ms deadline independently if the desktop stops renewing it. On cancellation it leaves the capture loop and closes the session. Subsequent capture still checks the adapter and GPU slot ownership.
+The [desktop](../../ui/src/wrapper.rs) now requests a short lease per wrapper. The request ends when there is no relevant gesture, drag over the editor or layout change, or when the view retires. A cancelled drag cannot restart a preview until a fresh press. The capture thread checks the 500 ms deadline independently if the desktop stops renewing it. On cancellation it leaves the capture loop and closes the session. The reader keeps the shared texture handle for the life of the stream. A producer must finish its GPU write or retire the slot before another producer can take over. A new request can start capture again even if only the producer saw the previous request expire.
 
 Where supported, the [Windows backend](../../plugin-view/src/win32.rs) asynchronously requests [Borderless access](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscaptureaccess.requestaccessasync) on the worker's first capture demand. Only an allowed result permits a session to request border removal. Denial, a missing interface or a setter failure leaves system behavior in place. Packaged apps must declare graphicsCaptureWithoutBorder. Other capture clients can still require a border.
 
