@@ -14,6 +14,39 @@ constexpr float contentScale(UINT dpi, float zoom) {
     return static_cast<float>(dpi) / 96.f * zoom;
 }
 static_assert(contentScale(144, 1.25f) == 1.875f && contentScale(192, 0.5f) == 1.f);
+
+// A refused scale factor, an unavailable parent and a failed query are all
+// different from a view that explicitly has no scaling interface.
+bool lacksContentScale(IPlugView* view) try {
+    IPlugViewContentScaleSupport* support = nullptr;
+    const auto result = view->queryInterface(IPlugViewContentScaleSupport::iid,
+                                             reinterpret_cast<void**>(&support));
+    if (result == kResultOk && support) support->release();
+    return result == kNoInterface && !support;
+} catch (...) {
+    return false;
+}
+
+// Windows binds awareness to the HWND at creation. Keep the same units for
+// later vendor-initiated resizes and teardown, even outside a window callback.
+class FrameDpiScope {
+    DPI_AWARENESS_CONTEXT previous = nullptr;
+public:
+    explicit FrameDpiScope(HWND frame = nullptr) {
+        if (frame && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(frame),
+                                                   DPI_AWARENESS_CONTEXT_UNAWARE))
+            useLogicalPixels();
+    }
+    FrameDpiScope(const FrameDpiScope&) = delete;
+    FrameDpiScope& operator=(const FrameDpiScope&) = delete;
+    bool useLogicalPixels() {
+        previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+        return previous != nullptr;
+    }
+    ~FrameDpiScope() {
+        if (previous) SetThreadDpiAwarenessContext(previous);
+    }
+};
 #endif
 
 // A ViewRect can have a nonzero origin. Use its extent in native units.
@@ -52,8 +85,23 @@ Result Editor::open(Vst::IEditController* controller) try {
 Result Editor::attach() {
     if (view->isPlatformTypeSupported(platform) != kResultTrue)
         return Result::UnsupportedPlatform;
-    const auto created = createFrame(view->canResize() == kResultTrue);
+    const bool resizable = view->canResize() == kResultTrue;
+    const auto created = createFrame(resizable);
     if (created != Result::Ok) return created;
+#ifdef _WIN32
+    // CW_USEDEFAULT decides the actual monitor. Only replace the hidden,
+    // unoffered frame, before the vendor can create any child or request a size.
+    FrameDpiScope dpi;
+    if (frameDpi() > USER_DEFAULT_SCREEN_DPI && lacksContentScale(view.get())) {
+        if (!current()) return Result::LostFrame;
+        if (!dpi.useLogicalPixels()) return Result::WindowCreation;
+        destroyFrame();
+        const auto recreated = createFrame(resizable);
+        if (recreated != Result::Ok) return recreated;
+        if (frameDpi() != USER_DEFAULT_SCREEN_DPI) return Result::WindowCreation;
+    }
+    if (!current()) return Result::LostFrame;
+#endif
 
     // The frame is still invisible. Count requests from setFrame and the
     // initial scale offer too, even if getSize still returns the old extent.
@@ -137,6 +185,9 @@ int32_t Editor::scale(UINT dpi, float zoom) try {
 Result Editor::size(Rect rect, bool fromView) {
     if (!current() || resizing) return Result::LostFrame;
     if (!normalize(rect)) return fromView ? Result::InvalidResize : Result::InvalidSize;
+#ifdef _WIN32
+    FrameDpiScope dpi(hwnd);
+#endif
     struct Guard {
         bool& flag;
         ~Guard() { flag = false; }
@@ -179,6 +230,9 @@ Result Editor::close() {
         return Result::Ok;
     }
     if (!view) return Result::Ok;
+#ifdef _WIN32
+    FrameDpiScope dpi(ownsFrame() ? hwnd : nullptr);
+#endif
     auto previous = std::move(view);
     Result result = Result::Ok;
     // A failed removal must not leave a retained frame or a live window.
