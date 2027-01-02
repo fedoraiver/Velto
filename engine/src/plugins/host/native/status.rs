@@ -213,10 +213,16 @@ fn checked(stage: &str, result: (i32, Status), previous: u32) -> Result<Status, 
 
 #[derive(Default)]
 pub struct Runtime {
-    pub indices: BTreeMap<u32, i32>,
+    // Keep the entire native table, including IDs without a usable startup
+    // value. Neither refresh nor mapped edits can use a filtered row index.
+    indices: BTreeMap<u32, i32>,
     parameters: Vec<Param>,
     publish: bool,
     failure: Option<String>,
+}
+
+fn normalized(value: f64) -> bool {
+    (0.0..=1.0).contains(&value)
 }
 
 impl Runtime {
@@ -224,6 +230,12 @@ impl Runtime {
         let s = checked("create", source.query(Query::Poll), 0)?;
         self.refresh(source, "create", s.flags, true)?;
         self.review(source, "create")
+    }
+
+    pub fn mapped_index(&self, id: u32) -> Option<i32> {
+        let index = *self.indices.get(&id)?;
+        (self.failure.is_none() && normalized(self.parameters[index as usize].value))
+            .then_some(index)
     }
 
     fn refresh(
@@ -244,7 +256,7 @@ impl Runtime {
         let mut publish = initial;
         for (index, item) in params.iter_mut().enumerate() {
             if item.id == u32::MAX
-                || !(0.0..=1.0).contains(&item.value)
+                || !item.value.is_finite()
                 || indices.insert(item.id, index as i32).is_some()
             {
                 return Err(invalid());
@@ -255,11 +267,14 @@ impl Runtime {
                 if item.steps != old.steps
                     || item.automatable != old.automatable
                     || item.declared_automatable != old.declared_automatable
+                    || (normalized(old.value) && !normalized(item.value))
                 {
                     return Err(invalid());
                 }
+                // A later read cannot supply the original automation return
+                // value. An unusable row stays private for this generation.
                 item.value = old.value;
-                publish |= item.title != old.title;
+                publish |= normalized(old.value) && item.title != old.title;
             }
         }
         self.parameters = params;
@@ -328,6 +343,23 @@ impl Runtime {
         }
     }
 
+    pub fn after_restore(&mut self, source: &mut impl Source) -> Result<(), String> {
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
+        }
+        if self.parameters.iter().all(|p| normalized(p.value)) {
+            return Ok(());
+        }
+        // A preset can silently reorder even the rows we did not publish.
+        // Verify the full mapping before the worker confirms the checkpoint.
+        checked("restore", source.query(Query::Poll), 0)
+            .and_then(|s| self.refresh(source, "restore", s.flags, false))
+            .inspect_err(|error| {
+                source.query(Query::Reject);
+                self.failure = Some(error.clone());
+            })
+    }
+
     pub fn state_error(&self, source: &mut impl Source, stage: &str, detail: &str) -> String {
         if let Some(error) = &self.failure {
             return error.clone();
@@ -348,7 +380,11 @@ impl Runtime {
             self.failure = Some(error.clone());
         })?;
         let params = if std::mem::take(&mut self.publish) {
-            self.parameters.clone()
+            self.parameters
+                .iter()
+                .filter(|p| normalized(p.value))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };

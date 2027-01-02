@@ -15,3 +15,5 @@ Share an 8,192-row limit across all three VST3 checks. Validate every ID and kee
 Replaying the observed counts against both bounds reproduced all three count rejections and put them inside the new limit. A synthetic JSON array with 8,192 rows, long numeric fields and fully escaped titles used 7,315,457 bytes. Targeted Rust formatting and whitespace checks passed.
 
 The [controller regression](../../engine/src/plugins/host/native/status_tests.rs) covers the observed counts, the boundary, reordering, overflow and invalid IDs near the end of a table. The [pipe regression](../../engine/src/plugins/host/ipc/tests.rs) covers a full table, title refresh, format limits and rejection of oversized frames. Compilation, test execution and renewed admission with the actual modules remain for integration. The count probe could not check their individual rows past the old limit.
+
+Related case · [An out-of-range VST3 startup value blocks a whole controller](3db6b79c-f796-45da-ad16-46d73ab345fd-vst3-out-of-range-startup.md)
