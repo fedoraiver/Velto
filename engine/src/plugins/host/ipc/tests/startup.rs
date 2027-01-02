@@ -185,7 +185,12 @@ fn startup_heartbeat_cannot_extend_a_shutdown_drain_or_hide_a_closed_pipe() {
     w.heartbeat(w.startup.unwrap() + PING).unwrap();
     let (reply, tx, _original) = hold(w);
     assert!(tx.send(reply).is_ok());
-    assert!(hosts.check_idle().unwrap_err().contains("stage=drain"));
+    assert!(
+        hosts
+            .check_idle_state()
+            .unwrap_err()
+            .contains("stage=drain")
+    );
     assert!(hosts.groups[0].worker.startup.is_none());
 
     let (_dir, mut w) = start();

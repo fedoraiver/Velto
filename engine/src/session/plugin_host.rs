@@ -360,8 +360,13 @@ impl Session {
             .ok_or_else(|| ("verification", "Plugin project unavailable.".into()))?;
         self.hosts
             .verify_idle_references(project, &self.plugins.index, &Store::beside(&self.path))
-            .and_then(|()| self.hosts.check_idle())
-            .map_err(|e| ("plugin_state", e))
+            .and_then(|()| self.hosts.check_idle_state())
+            .map_err(|e| ("plugin_state", e))?;
+        // A worker that has stopped cannot mask another group's unsaved state.
+        if let Some(reason) = self.hosts.pending_exit_reason() {
+            return Err(("work", reason));
+        }
+        Ok(())
     }
 
     fn verify_exit_source(&self) -> Result<(), String> {

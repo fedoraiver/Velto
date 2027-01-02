@@ -825,7 +825,7 @@ mod worker_recovery {
             ])
         );
         hosts.groups[0].worker.verify().unwrap();
-        assert!(hosts.check_idle().unwrap_err().contains("stage=exit"));
+        assert!(hosts.pending_exit_reason().unwrap().contains("stage=exit"));
         hosts.clear();
         assert!(hosts.has_live_groups() && hosts.needs_idle_check());
         assert!(

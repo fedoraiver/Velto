@@ -59,12 +59,12 @@ fn idle_release_detaches_all_verified_groups_before_waiting_for_exit() {
     let index = Index::new();
     hosts.editor("one", 7, "open").unwrap();
     let map = hosts.groups[0].worker.map.clone();
-    hosts.check_idle().unwrap();
+    hosts.check_idle_state().unwrap();
     assert!(map.healthy());
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.busy() && hosts.has_live_groups());
     assert!(hosts.needs_idle_check() && !hosts.idle_release_busy());
-    let reason = hosts.check_idle().unwrap_err();
+    let reason = hosts.pending_exit_reason().unwrap();
     assert!(
         reason.contains("one") && reason.contains("Stop"),
         "{reason}"
@@ -87,11 +87,11 @@ fn idle_release_rechecks_after_preflight_and_only_stops_the_unchanged_peer() {
     let store = Store::beside(&dir.path().join("silent.velto"));
     let mut index = Index::new();
     assert!(hosts.groups[1].worker.editor(1, "open").unwrap());
-    hosts.check_idle().unwrap();
+    hosts.check_idle_state().unwrap();
     for action in ["silent_controller", "close"] {
         assert!(hosts.groups[1].worker.editor(1, action).unwrap());
     }
-    let reason = hosts.check_idle().unwrap_err();
+    let reason = hosts.check_idle_state().unwrap_err();
     assert!(
         reason.contains("three") && reason.contains("changed"),
         "{reason}"
@@ -123,7 +123,7 @@ fn idle_release_leaves_pending_edits_and_focus_loss_for_session_authorization() 
     let index = Index::new();
     hosts.editor("one", 7, "open").unwrap();
     hosts.set_auto_save("one", 7, true).unwrap();
-    hosts.check_idle().unwrap();
+    hosts.check_idle_state().unwrap();
     assert!(hosts.auto_save_enabled("one", 7));
     // The worker's actual view is unfocused. Its next reply is the first
     // time the engine learns about the transition, after preflight started.
@@ -149,7 +149,7 @@ fn idle_release_leaves_pending_edits_and_focus_loss_for_session_authorization() 
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.auto_save_enabled("one", 7));
     wait_for_stops(&mut hosts);
-    assert!(hosts.check_idle().unwrap_err().contains("auto-save"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("auto-save"));
     hosts.stop("one", Some(7)).unwrap();
     finish(&mut hosts, &project, &index, &store);
     assert!(hosts.failed.is_empty());
@@ -161,20 +161,20 @@ fn idle_release_rejects_incomplete_unknown_or_unstable_state() {
     let store = Store::beside(&dir.path().join("silent.velto"));
     let index = Index::new();
     hosts.begin_open_editor("one", 7, false).unwrap();
-    assert!(hosts.check_idle().unwrap_err().contains("opening"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("opening"));
     assert!(hosts.opening_editor("one", 7));
     assert!(hosts.groups[0].worker.wait().unwrap());
     hosts.revoke_silent_view(0);
-    assert!(hosts.check_idle().unwrap_err().contains("approval"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("approval"));
     hosts.groups[0].worker.approved_views[0] = true;
     let initial = hosts.groups[0].worker.infos[0].initial.take();
-    assert!(hosts.check_idle().unwrap_err().contains("checkpoint"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("checkpoint"));
     hosts.groups[0].worker.infos[0].initial = initial;
     hosts.groups[0].worker.infos[0].history = false;
-    assert!(hosts.check_idle().unwrap_err().contains("snapshot"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("snapshot"));
     hosts.groups[0].worker.infos[0].history = true;
     hosts.silent_input(0, "unstable");
-    assert!(hosts.check_idle().unwrap_err().contains("unstable"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("unstable"));
     let initial = hosts.groups[0].worker.infos[0].initial.take();
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.contains("one", 7) && !hosts.contains("two", 8));
@@ -192,7 +192,7 @@ fn idle_release_keeps_failed_memory_checkpoint_but_stops_healthy_group() {
     let index = Index::new();
     hosts.groups[0].worker.map.fail();
     assert!(hosts.poll(&project));
-    let reason = hosts.check_idle().unwrap_err();
+    let reason = hosts.check_idle_state().unwrap_err();
     assert!(
         reason.contains("one") && reason.contains("recovery"),
         "{reason}"
@@ -242,7 +242,7 @@ fn idle_release_checks_failed_references_even_after_the_last_worker_exits() {
     hosts
         .verify_idle_references(&project, &index, &store)
         .unwrap();
-    hosts.check_idle().unwrap();
+    hosts.check_idle_state().unwrap();
     assert!(!hosts.release_idle(&project, &Index::new(), &store));
     let missing = Store::beside(&dir.path().join("missing").join("silent.velto"));
     assert!(!hosts.release_idle(&project, &index, &missing));
@@ -271,7 +271,7 @@ fn idle_release_preserves_a_distinct_undo_checkpoint_after_a_saved_edit() {
     hosts
         .verify_idle_references(&project, &index, &store)
         .unwrap();
-    assert!(hosts.check_idle().unwrap_err().contains("memory"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("memory"));
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(!hosts.contains("two", 8));
     assert!(hosts.failed[0].initial[0].as_ref().unwrap().bytes.is_some());
@@ -314,7 +314,7 @@ fn idle_release_preflights_an_embedded_view_and_drains_heartbeats_without_stoppi
         .worker
         .send(Call::Idle(None), DEADLINE)
         .unwrap();
-    hosts.check_idle().unwrap();
+    hosts.check_idle_state().unwrap();
     assert!(
         hosts
             .groups
@@ -347,7 +347,7 @@ fn idle_release_late_vote_resumes_on_poll_and_cannot_stop_a_reconnected_editor()
     assert!(group.worker.wait().unwrap());
     hosts.editor("one", 7, "open").unwrap();
     hosts.silent_input(0, "silent");
-    assert!(hosts.check_idle().unwrap_err().contains("changed"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("changed"));
     let index = Index::new();
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.contains("one", 7) && !hosts.contains("two", 8));
@@ -369,7 +369,7 @@ fn idle_release_waits_through_slow_and_unknown_exits_and_retains_abnormal_recove
     assert!(!hosts.reap_exits(|_| Ok(None)));
     assert!(!hosts.reap_exits(|_| Err(std::io::Error::other("Exit status unavailable"))));
     assert_eq!(hosts.releasing.len(), 2);
-    assert!(hosts.check_idle().unwrap_err().contains("Stop"));
+    assert!(hosts.pending_exit_reason().unwrap().contains("Stop"));
     let end = Instant::now() + Duration::from_secs(10);
     while !hosts.releasing.is_empty() {
         // Change only the observed exit code after the real fixture exited.
