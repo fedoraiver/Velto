@@ -212,6 +212,7 @@ fn matching_modules(
             }
             let mut formats = HashMap::new();
             let mut stem = None;
+            let mut same_stem = true;
             for &(i, j) in members {
                 let module = &catalog.modules[i];
                 let class = &module.classes[j];
@@ -227,19 +228,30 @@ fn matching_modules(
                 let Some((name, _)) = file.rsplit_once('.') else {
                     return false;
                 };
-                if name.trim().is_empty() || *stem.get_or_insert(name) != name {
+                if name.trim().is_empty() {
                     return false;
                 }
+                same_stem &= *stem.get_or_insert(name) == name;
             }
-            // An explicit but contradictory replacement ID outweighs matching metadata.
+            // A contradictory processor ID outweighs matching filenames.
             if let (Some(v2), Some(v3)) = (
                 formats.get(&PluginFormat::Vst2),
                 formats.get(&PluginFormat::Vst3),
-            ) && v3.cid.starts_with("565354")
-            {
-                return replacement_uid(v2).as_ref() == Some(&v3.cid);
+            ) {
+                if v3.cid.starts_with("565354") {
+                    return same_stem && replacement_uid(v2).as_ref() == Some(&v3.cid);
+                }
+                // This layout encodes a fixed marker, a nonzero four-byte
+                // manufacturer code and the full four-byte processor code.
+                // A VST pair alone cannot establish the identity of a third format.
+                if let Some(codes) = v3.cid.strip_prefix("ABCDEF019182FAEB") {
+                    return (same_stem || members.len() == 2)
+                        && codes
+                            .strip_suffix(v2.cid.as_str())
+                            .is_some_and(|maker| maker != "00000000");
+                }
             }
-            true
+            same_stem
         })
         .collect()
 }

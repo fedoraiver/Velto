@@ -346,6 +346,113 @@ fn ample_products_with_matching_modules_have_one_row_without_a_replacement_uid()
     }
 }
 
+#[test]
+fn different_filenames_in_the_windows_catalog_resolve_using_processor_ids() {
+    for (name, stem, v2, v3, instrument) in [
+        (
+            "Ample Ethno U",
+            "AEU",
+            "41657574",
+            "56535441657574616D706C6520657468",
+            true,
+        ),
+        (
+            "Ample Guitar M",
+            "AGM",
+            "41676D74",
+            "56535441676D74616D706C6520677569",
+            true,
+        ),
+        (
+            "Ample Guitar SC",
+            "AGSC",
+            "41677363",
+            "ABCDEF019182FAEB4170736441677363",
+            true,
+        ),
+        (
+            "ValhallaFreqEcho",
+            "ValhallaFreqEcho",
+            "46714568",
+            "5653544671456876616C68616C6C6166",
+            false,
+        ),
+        (
+            "ValhallaSpaceModulator",
+            "ValhallaSpaceModulator",
+            "53704D64",
+            "56535453704D6476616C68616C6C6173",
+            false,
+        ),
+    ] {
+        let mut catalog = catalog();
+        catalog.modules.remove(1);
+        let suffix = if instrument { "" } else { "_x64" };
+        catalog.modules[0].path = format!("{name}{suffix}.dll");
+        catalog.modules[1].path = format!("{stem}.vst3");
+        for (module, cid) in catalog.modules.iter_mut().zip([v2, v3]) {
+            let class = &mut module.classes[0];
+            class.vendor = if instrument {
+                "Ample Sound"
+            } else {
+                "Valhalla DSP, LLC"
+            }
+            .into();
+            class.role = if instrument {
+                PluginRole::Instrument
+            } else {
+                PluginRole::Effect
+            };
+            class.name = name.into();
+            class.cid = cid.into();
+            class.plugin_id = module.format.plugin_id(cid);
+        }
+        let index = Index::new(Arc::new(catalog));
+        assert_eq!(index.rows("").len(), 1, "{name}");
+        let selected = index.rows(".dll")[0].payload(3, "example").unwrap();
+        assert_eq!(selected.format, PluginFormat::Vst3);
+        assert_eq!(selected.class_id, v3);
+        assert_eq!(selected.fingerprint, "c".repeat(64));
+    }
+}
+
+#[test]
+fn embedded_id_requires_the_complete_layout_and_an_unambiguous_product() {
+    let mut catalog = catalog();
+    catalog.modules.remove(1);
+    let uid = "ABCDEF019182FAEB4170736441424344";
+    catalog.modules[1].classes[0].cid = uid.into();
+    assert_eq!(Index::new(Arc::new(catalog.clone())).rows("").len(), 1);
+    for change in 0..7 {
+        let mut other = catalog.clone();
+        let modern = &mut other.modules[1];
+        match change {
+            0 => modern.classes[0].cid = "ABCDEF019182FAEC4170736441424344".into(),
+            1 => modern.classes[0].cid = "ABCDEF019182FAEB0000000041424344".into(),
+            2 => modern.classes[0].vendor = "Other".into(),
+            3 => modern.classes[0].role = PluginRole::Unknown,
+            4 => modern.duplicates.push(uid.into()),
+            5 => {
+                let mut second = modern.classes[0].clone();
+                second.cid = V3.into();
+                modern.classes.push(second);
+            }
+            _ => {
+                modern.classes[0].cid = "ABCDEF019182FAEB4170736441424345".into();
+                modern.path = "Organ.vst3".into();
+                other.modules[0].path = "Organ.dll".into();
+            }
+        }
+        let count = positions(&other).count();
+        assert_eq!(
+            Index::new(Arc::new(other)).rows("").len(),
+            count,
+            "change {change}"
+        );
+    }
+    assert_eq!(mapped(catalog, &mappings_json()).rows("").len(), 2);
+}
+
 fn analog_lab() -> PluginCatalog {
     let mut catalog = catalog();
     catalog.modules.remove(1);

@@ -20,8 +20,12 @@ Windows 插件目录中，Arturia 的 Analog Lab V 在两种格式下均为乐�
 
 仅在选择新设备时，先在完整目录中比对厂商、完整产品名、已知用途和不含扩展名的模块文件名，再筛选结果。每种格式只能有一个候选，且类 ID 必须有效、唯一。保留手动关联，遇到替换 ID 冲突时不推断分组。显示分组与已核实的替换建议分开处理。仅当浏览器确实会选中已核实的候选时，才提示**可在浏览器中另选**。查找已有实例时始终按原始标识核对。
 
+## 模块文件名不同
+
+Windows 目录中，五组文件名不同的产品里，Ample Ethno U、Ample Guitar M、ValhallaFreqEcho 和 ValhallaSpaceModulator 均已匹配完整替换 UID。Ample Guitar SC 的文件名为 `AGSC.vst3` 和 `Ample Guitar SC.dll`。其 VST3 类 ID `ABCDEF019182FAEB4170736441677363` 在固定标记和非零的四字节厂商代码之后嵌入了 VST2 代码 `41677363`。当元数据一致且只有一对候选时，选择器接受这种结构。仅凭相同尾码、缩写或架构标记无法关联处理器。嵌入的代码有冲突时，即使文件主名一致也不推断分组。
+
 ## 验证
 
 原有模拟测试均通过，覆盖六种顺序、重置、替换 UID、手动关联、搜索和放置。当时未取得 Ample 截图中的实际类 ID。
 
-更新后的[产品测试](../../ui/src/plugins/placement/products/tests.rs)使用目录报告的 Analog Lab V 类 ID 和模拟指纹，另有模拟的 Ample 条目与身份冲突用例。[浏览器](../../ui/src/panels/plugin_browser/tests.rs)、[放置](../../ui/src/plugins/placement/tests.rs)和[模块网络](../../ui/src/panels/mixer/network/tests.rs)测试检查可见标签及选中的格式、类和指纹。代码格式和界面路径检查通过。更新后的 Rust 测试、构建以及 Windows 和 macOS 的选择器实测留待集成时完成。本次修改未扫描或加载插件。
+更新后的[产品测试](../../ui/src/plugins/placement/products/tests.rs)使用目录报告的类 ID 和模拟指纹，覆盖身份冲突。只读比对这五组目录条目，确认四组匹配完整替换 UID，一组匹配嵌入的代码。[浏览器](../../ui/src/panels/plugin_browser/tests.rs)、[放置](../../ui/src/plugins/placement/tests.rs)和[模块网络](../../ui/src/panels/mixer/network/tests.rs)测试检查可见标签及选中的格式、类和指纹。代码格式和界面路径检查通过。更新后的 Rust 测试、构建以及 Windows 和 macOS 的选择器实测留待集成时完成。本次修改未扫描或加载插件。
