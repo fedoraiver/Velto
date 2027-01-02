@@ -20,4 +20,8 @@ If confirmation is late, `stop` returns `busy`. The [host registry](../../engine
 
 The two [silent IPC tests](../../engine/src/plugins/host/ipc/tests.rs) with the `delayed_exit_` prefix withhold the receipt after a stalled fixture exits. They check bounded stop, peer control, stale generations, project cleanup, idle checks and restart eligibility before and after confirmation. The [managed shutdown tests](../../engine/src/plugins/host/ipc/idle/tests.rs) cover abnormal exits.
 
-Source inspection confirmed the unbounded wait. Compilation, the silent tests and Windows replay remain pending. Replay all seven cases while polling another group, and verify that a successful stop never precedes process exit. No thread dump was available for the original stall.
+On Windows x64 at `edb42715`, the replay confirmed worker exit and subsequent device removal in all eight cases. It covered the seven plug-ins above and RC-20 Retro Color v2 with its editor open. Six stops returned `ok`. Guitar Rig 7 returned `busy` after 312 ms and exit was already confirmed at the first check. Master Match X returned `busy` after 328 ms. The client continued polling and confirmed exit 2,406 ms after the stop request.
+
+On macOS at `edb42715`, the original build setup passed the workspace build and `test --no-run` for both the engine and GUI binaries. All 23 targeted silent tests passed, including both `delayed_exit_` tests. The macOS checks used no real plug-ins or audio devices.
+
+The silent tests cover control of another group during the wait. The Windows replay log does not establish how a second live group responded. No thread dump was available for the original stall.
