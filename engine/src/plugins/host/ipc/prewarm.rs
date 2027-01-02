@@ -1,10 +1,10 @@
 //! One speculative CreateProcess per engine. Only the pending approval owns
 //! the receive right. The child blocks on the normal first frame in serve();
-//! no request, state store, transport or grant enters the background task.
+//! no request, state store, audio mapping or grant enters the background task.
 use std::{
-    io,
-    os::windows::{io::AsRawHandle, process::CommandExt},
-    process::{Child, Command, Stdio},
+    io::{self, PipeReader, PipeWriter},
+    os::windows::io::AsRawHandle,
+    process::{Child, Command},
     ptr::null_mut,
     sync::{
         Arc, Mutex,
@@ -23,7 +23,13 @@ const LIFETIME: Duration = Duration::from_secs(3);
 // Never let a speculative launch consume the plug-in load timeout.
 const HANDOFF: Duration = Duration::from_millis(4);
 
-fn spawn() -> io::Result<Child> {
+struct Process {
+    child: Child,
+    input: PipeWriter,
+    output: PipeReader,
+}
+
+fn spawn() -> io::Result<Process> {
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(not(test))]
     cmd.arg("--plugin-host");
@@ -38,15 +44,16 @@ fn spawn() -> io::Result<Child> {
     if !trace.enabled() {
         cmd.env_remove("VELTO_EDITOR_TIMELINE_DIR");
     }
+    let (requests, input) = io::pipe()?;
+    let (output, replies) = io::pipe()?;
     let span = trace.span(Stage::ProcessSpawn);
-    let child = cmd
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+    let child = crate::plugins::native_ipc::spawn(&mut cmd, &requests, &replies);
     span.finish(child.is_ok());
-    child
+    Ok(Process {
+        child: child?,
+        input,
+        output,
+    })
 }
 
 struct Reservation {
@@ -63,14 +70,14 @@ impl Drop for Reservation {
 // Child::drop does not terminate the process. Retain ownership through both
 // validation and mapping creation, including on the cold path.
 pub(super) struct Empty {
-    child: Option<Child>,
+    process: Option<Process>,
     reservation: Option<Reservation>,
 }
 
 impl Empty {
     pub(super) fn cold() -> Result<Self, String> {
         Ok(Self {
-            child: Some(spawn().map_err(|e| e.to_string())?),
+            process: Some(spawn().map_err(|e| e.to_string())?),
             reservation: None,
         })
     }
@@ -83,19 +90,16 @@ impl Empty {
         {
             return false;
         }
-        let child = self.child.as_mut().unwrap();
-        if !matches!(child.try_wait(), Ok(None)) || child.stdin.is_none() {
+        let process = self.process.as_mut().unwrap();
+        if !matches!(process.child.try_wait(), Ok(None)) {
             return false;
         }
-        let Some(output) = &child.stdout else {
-            return false;
-        };
         let mut bytes = 0;
         // SAFETY: this is the only owner of the unread control pipe. Peek
-        // leaves the fixture banner and the normal handshake untouched.
+        // leaves the fixture marker and the normal handshake untouched.
         let connected = unsafe {
             PeekNamedPipe(
-                output.as_raw_handle(),
+                process.output.as_raw_handle(),
                 null_mut(),
                 0,
                 null_mut(),
@@ -106,17 +110,18 @@ impl Empty {
         connected != 0 && (cfg!(test) || bytes == 0)
     }
 
-    pub(super) fn into_child(mut self) -> Child {
-        self.child.take().unwrap()
+    pub(super) fn into_parts(mut self) -> (Child, PipeWriter, PipeReader) {
+        let process = self.process.take().unwrap();
+        (process.child, process.input, process.output)
     }
 }
 
 impl Drop for Empty {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            drop(child.stdin.take());
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(mut process) = self.process.take() {
+            drop(process.input);
+            let _ = process.child.kill();
+            let _ = process.child.wait();
         }
     }
 }
@@ -142,7 +147,7 @@ impl Pending {
     fn start(
         occupied: &'static AtomicBool,
         lifetime: Duration,
-        create: impl FnOnce() -> io::Result<Child> + Send + 'static,
+        create: impl FnOnce() -> io::Result<Process> + Send + 'static,
     ) -> Option<Self> {
         occupied
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -167,10 +172,10 @@ impl Pending {
                 {
                     return;
                 }
-                let Ok(child) = create() else { return };
+                let Ok(process) = create() else { return };
                 let expires = reservation.expires;
                 let mut empty = Empty {
-                    child: Some(child),
+                    process: Some(process),
                     reservation: Some(reservation),
                 };
                 if !empty.available() {

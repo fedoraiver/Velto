@@ -5,11 +5,11 @@ use super::{
     discovery::module_format,
     *,
 };
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::{
     io::{self, Seek, Write},
-    process::{Command, Stdio},
+    process::Command,
     ptr::null_mut,
     time::{Duration, Instant},
 };
@@ -36,14 +36,12 @@ fn launch(
     limit: Duration,
     cancel: &Cancellation,
 ) -> io::Result<(Vec<u8>, ProbeExit)> {
-    // Anonymous files avoid waiting for an inherited pipe or blocking on a full stdout buffer.
+    // On Windows the private files need no pipe draining or wait for EOF.
     let mut input = tempfile::tempfile()?;
     serde_json::to_writer(&mut input, &(path, hash))?;
     input.rewind()?;
     #[cfg(windows)]
     let mut output = tempfile::tempfile()?;
-    #[cfg(windows)]
-    let sink = Stdio::from(output.try_clone()?);
     #[cfg(target_os = "macos")]
     let (mut output, sink) = {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
@@ -65,14 +63,16 @@ fn launch(
         return Err(io::Error::other("Plug-in scan cancelled"));
     }
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut child = super::native_ipc::spawn(&mut command, &input, &output)?;
     #[cfg(target_os = "macos")]
-    super::macos::prepare_child(&mut command);
-    let mut child = command
-        .stdin(input)
-        .stdout(sink)
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = {
+        super::macos::prepare_child(&mut command);
+        command
+            .stdin(input)
+            .stdout(sink)
+            .stderr(Stdio::null())
+            .spawn()?
+    };
     drop(command);
     let mut bytes = Vec::new();
     let exit = loop {
@@ -136,14 +136,27 @@ fn macos_scan_output_stops_at_the_reply_limit() {
     assert_eq!(bytes.len(), MAX_REPLY as usize);
 }
 
+// Each scanner handles one module. Progress callbacks and the final result
+// must use the same private file, including during native teardown.
+#[cfg(windows)]
+static REPLY: std::sync::OnceLock<File> = std::sync::OnceLock::new();
+
+fn send(prefix: &str, event: &impl Serialize) -> io::Result<()> {
+    let message = serde_json::to_string(event)?;
+    #[cfg(windows)]
+    let mut out = REPLY
+        .get()
+        .ok_or_else(|| io::Error::other("Missing plugin scan endpoint"))?;
+    #[cfg(target_os = "macos")]
+    let mut out = io::stdout().lock();
+    writeln!(out, "\n{prefix} {message}")?;
+    out.flush()
+}
+
 pub(super) fn progress(event: Progress) {
     // Flush before entering the next native call. Timeout and crash paths
     // cannot rely on destructors or on a final reply from this process.
-    if let Ok(message) = serde_json::to_string(&event) {
-        let mut out = io::stdout().lock();
-        let _ = writeln!(out, "\nVELTO_PROGRESS {message}");
-        let _ = out.flush();
-    }
+    let _ = send("VELTO_PROGRESS", &event);
 }
 
 pub(super) fn stage(stage: ScanStage) {
@@ -159,18 +172,25 @@ pub(crate) fn probe_child() -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     super::macos::watch_owner()?;
+    #[cfg(windows)]
+    let input = {
+        use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK;
+        let (input, output) =
+            super::native_ipc::receive(FILE_TYPE_DISK).map_err(|e| e.to_string())?;
+        REPLY
+            .set(output)
+            .map_err(|_| "Duplicate plugin scan endpoint")?;
+        io::BufReader::new(input)
+    };
+    #[cfg(target_os = "macos")]
+    let input = io::stdin();
     stage(ScanStage::Verifying);
-    let result = inspect();
-    println!(
-        "\nVELTO_PLUGIN {}",
-        serde_json::to_string(&result).map_err(|e| e.to_string())?
-    );
-    Ok(())
+    send("VELTO_PLUGIN", &inspect(input)).map_err(|e| e.to_string())
 }
 
-fn inspect() -> Result<Scan, String> {
+fn inspect(input: impl Read) -> Result<Scan, String> {
     let (path, hash): (PathBuf, String) =
-        serde_json::from_reader(io::stdin().take(256 * 1024)).map_err(|e| e.to_string())?;
+        serde_json::from_reader(input.take(256 * 1024)).map_err(|e| e.to_string())?;
     let format = module_format(&path)?;
     let (binary, _lock, current) = discovery::open_binary(&path).map_err(|e| e.to_string())?;
     if hash != current {
@@ -202,4 +222,28 @@ fn inspect() -> Result<Scan, String> {
 #[ignore = "Invoked only as a child process by the isolated factory tests"]
 fn fixture_child() {
     probe_child().unwrap();
+    #[cfg(windows)]
+    println!("\nVELTO_PLUGIN unrelated native output");
+}
+
+#[cfg(windows)]
+#[test]
+fn native_stdout_cannot_replace_a_scan_reply() {
+    // A relative path fails validation before opening any module.
+    let limit = Duration::from_secs(10);
+    let (bytes, exit) = launch(
+        Path::new("invalid.vst3"),
+        "",
+        Instant::now(),
+        limit,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("unrelated native output"));
+    let report = diagnostics::decode(PluginFormat::Vst3, &bytes, exit, Duration::ZERO, limit);
+    assert_eq!(report.scan.unwrap().stage, Some(ScanStage::Verifying));
+    assert_eq!(
+        report.result.unwrap_err(),
+        "Invalid plug-in module path or format"
+    );
 }

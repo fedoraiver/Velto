@@ -47,13 +47,13 @@ fn usage(process: &OwnedHandle) -> Usage {
     }
 }
 
-fn at_first_frame(child: &mut Child) -> bool {
-    let mut data = [0u8; 1024];
+fn at_first_frame(process: &mut Process) -> bool {
+    let mut data = [0u8; 4];
     let mut read = 0;
-    // SAFETY: this bounded peek preserves the test banner for transfer().
+    // SAFETY: this bounded peek preserves the test marker for transfer().
     let ok = unsafe {
         PeekNamedPipe(
-            child.stdout.as_ref().unwrap().as_raw_handle(),
+            process.output.as_raw_handle(),
             data.as_mut_ptr().cast(),
             data.len() as u32,
             &mut read,
@@ -62,14 +62,14 @@ fn at_first_frame(child: &mut Child) -> bool {
         )
     };
     assert_ne!(ok, 0);
-    data[..read as usize].ends_with(b"VTH1")
+    read == 4 && data == *b"VTH1"
 }
 
 fn measure_idle() -> (Pending, u32) {
     static GATE: AtomicBool = AtomicBool::new(false);
     let start = Instant::now();
     let pending = Pending::start(&GATE, LIFETIME, spawn).unwrap();
-    let (process, pid) = published(&pending, |child| (handle(child), child.id()));
+    let (process, pid) = published(&pending, |process| (handle(process), process.child.id()));
     let created = start.elapsed();
     while !published(&pending, at_first_frame) {
         assert!(start.elapsed() < LIMIT);

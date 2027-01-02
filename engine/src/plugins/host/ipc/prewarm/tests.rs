@@ -81,19 +81,19 @@ fn prewarm_checkout_accepts_one_current_request_and_never_retries_a_denial() {
 const LIMIT: Duration = Duration::from_secs(10);
 
 // Wait outside the operation under test. Do not consume its readiness signal.
-fn published<T>(pending: &Pending, inspect: impl FnOnce(&mut Child) -> T) -> T {
+fn published<T>(pending: &Pending, inspect: impl FnOnce(&mut Process) -> T) -> T {
     let end = Instant::now() + LIMIT;
     loop {
         if let Some(empty) = pending.slot.lock().unwrap().as_mut() {
-            return inspect(empty.child.as_mut().unwrap());
+            return inspect(empty.process.as_mut().unwrap());
         }
         assert!(Instant::now() < end, "Empty fixture was not published");
         thread::sleep(Duration::from_millis(1));
     }
 }
 
-fn handle(child: &mut Child) -> OwnedHandle {
-    child.as_handle().try_clone_to_owned().unwrap()
+fn handle(process: &mut Process) -> OwnedHandle {
+    process.child.as_handle().try_clone_to_owned().unwrap()
 }
 
 fn released(gate: &AtomicBool) {
@@ -132,6 +132,41 @@ fn launch(
 }
 
 #[test]
+fn native_stdio_cannot_corrupt_cold_or_prewarmed_control_frames() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    let dir = tempfile::tempdir().unwrap();
+    for (warm, vst2) in [(false, false), (true, false), (false, true), (true, true)] {
+        let pending = warm.then(|| Pending::start(&GATE, LIMIT, spawn).unwrap());
+        let pid = pending
+            .as_ref()
+            .map(|p| published(p, |process| process.child.id()));
+        let mut device = super::super::tests::device("noisy");
+        if vst2 {
+            device.format = crate::model::plugins::PluginFormat::Vst2;
+            device.class_id = "FEED0042".into();
+        }
+        let mut worker = Worker::launch_live(
+            17,
+            48000,
+            &[device],
+            Store::beside(&dir.path().join("silent.velto")),
+            vec![],
+            pending,
+            || Ok(()),
+            crate::plugins::trust::Permit::once(),
+        )
+        .unwrap();
+        if let Some(pid) = pid {
+            assert_eq!(worker.child.id(), pid);
+        }
+        assert!(worker.wait().unwrap());
+        assert!(worker.editor(0, "open").unwrap());
+        worker.verify().unwrap();
+        assert!(worker.infos[0].editor_open);
+    }
+}
+
+#[test]
 fn dropping_an_approval_retires_the_process_and_next_request_gets_a_fresh_scope() {
     static GATE: AtomicBool = AtomicBool::new(false);
     let first = Pending::start(&GATE, LIMIT, spawn).unwrap();
@@ -141,7 +176,7 @@ fn dropping_an_approval_retires_the_process_and_next_request_gets_a_fresh_scope(
     reaped(process, &GATE);
 
     let next = Pending::start(&GATE, LIMIT, spawn).unwrap();
-    let pid = published(&next, |child| child.id());
+    let pid = published(&next, |process| process.child.id());
     let mut checks = 0;
     let mut warm = launch(Some(next), || {
         checks += 1;
@@ -218,15 +253,16 @@ fn exit_and_lost_pipe_fall_back_only_before_start() {
     static GATE: AtomicBool = AtomicBool::new(false);
     for exited in [true, false] {
         let pending = Pending::start(&GATE, LIMIT, spawn).unwrap();
-        let process = published(&pending, |child| {
-            let process = handle(child);
+        let process = published(&pending, |process| {
+            let owned = handle(process);
             if exited {
-                child.kill().unwrap();
-                child.wait().unwrap();
+                process.child.kill().unwrap();
+                process.child.wait().unwrap();
             } else {
-                drop(child.stdout.take());
+                // Replace the reply endpoint with a disconnected pipe.
+                process.output = io::pipe().unwrap().0;
             }
-            process
+            owned
         });
         let mut checks = 0;
         let mut worker = launch(Some(pending), || {
@@ -259,10 +295,10 @@ fn late_creation_cannot_replace_the_cold_worker_or_serve_another_request() {
     let (started, process) = mpsc::channel();
     let (resume, wait) = mpsc::channel();
     let pending = Pending::start(&GATE, LIMIT, move || {
-        let mut child = spawn()?;
-        started.send(handle(&mut child)).unwrap();
+        let mut process = spawn()?;
+        started.send(handle(&mut process)).unwrap();
         let _ = wait.recv_timeout(LIMIT);
-        Ok(child)
+        Ok(process)
     })
     .unwrap();
     let process = process.recv_timeout(LIMIT).unwrap();
