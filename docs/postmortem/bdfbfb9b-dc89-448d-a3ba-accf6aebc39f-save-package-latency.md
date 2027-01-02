@@ -1,0 +1,23 @@
+# Repeated Git launches delayed package saves
+
+English | [中文](bdfbfb9b-dc89-448d-a3ba-accf6aebc39f-save-package-latency.zh.md)
+
+## Trigger and measurements
+
+On a Windows debug build of `a1cf89c4`, add a track to an isolated copy of Sketch and press Ctrl+S. During static discovery, five intervals from the S key press to the observed change in the outer package's modification time were 946.6, 690.1, 732.7, 840.9 and 719.3 ms. The median was 732.7 ms. This measures package replacement, which precedes the desktop confirmation.
+
+Separate samples during compilation took 3,326 and 3,725 ms. With existing history, seven successive Git processes ran before replacement and one afterwards. Each lasted 267–535 ms. The process lifetimes accounted for most of the delay in these samples. Keep compilation and discovery conditions separate when comparing runs.
+
+## Cause and correction
+
+[Git preparation](../../engine/src/session/version_git.rs) launched separate commands to enumerate refs, list the tree, read the blobs, import new blobs, build the tree, write the commit and reserve the publication refs. The [runner](../../engine/src/session/version_git/runner.rs) also validates the repository for every launch.
+
+For a loose main ref with no packed refs or recovery evidence, the [snapshot reader](../../engine/src/session/version_git/tree.rs) uses one [git cat-file batch](https://git-scm.com/docs/git-cat-file) to check the commit type, complete ordered tree, file modes, names, sizes and every blob against the original package. Missing or unusual refs still go through Git's ref enumeration and recovery checks. One [git fast-import stream](https://git-scm.com/docs/git-fast-import) writes the objects for the new version and, when needed, its initial parent. It uses a random temporary branch name and resets it before finishing. The two reference transactions still reserve the candidate before package replacement and advance main afterwards.
+
+The [managed save](../../engine/src/session/drafts/publish.rs) also built a sparse checkout and encoded the same candidate twice. [Publication](../../engine/src/package_workspace/draft/publish.rs) now binds the immutable edits, target inventory and complete preview digest to the original package version. It writes the preview bytes once and rechecks the shared files, staged file and original before replacement. Keep these checks when optimizing saves, including [source verification for direct saves](9fe6ce27-bbf6-44bd-b36b-d6e727f49874-direct-save-source.md) and [Windows file identity checks](7d5bb5fb-a2ff-4fa4-9160-ab62d93427c5-package-replacement-handle.md).
+
+## Verification and limits
+
+Static inspection counts three Git launches before replacement on a first changed save or a normal subsequent save and one afterwards with retention disabled. [History tests](../../engine/src/session/version_git/tests.rs) bound the preparation count and cover interrupted imports, existing refs, malformed trees, changed HEAD, packed refs, repeat saves and recovery. [Workspace tests](../../engine/src/package_workspace/draft/tests/history.rs) check one candidate checkout, changed media, mismatched history, retry and rejection of stale or unrelated previews.
+
+The counts describe the code paths. Compilation, test execution and new Windows timings remain unverified. Repeat the same track edit on a project copy, record the first save separately, and time replacement and confirmation independently. Check the saved contents and Git parent after reopening.

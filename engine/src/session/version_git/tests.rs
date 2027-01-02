@@ -29,6 +29,126 @@ fn stage(repo: &Path, before: &[u8], after: &[u8]) -> Result<Pending, String> {
 }
 
 #[test]
+fn one_import_per_save_leaves_only_the_transaction_refs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = &tmp.path().join("history.git");
+    let mut before = pack(b"before");
+    let mut previous = None;
+    for source in ["first", "second"] {
+        let after = pack(source.as_bytes());
+        let message = "Save\n\nreset refs/heads/main\nfrom :1\ndone";
+        let start = runner::SPAWNS.get();
+        let save = prepare(repo, &before, &after, "Author", "Editor", &[], message).unwrap();
+        assert!(runner::SPAWNS.get() - start <= 3);
+        assert_eq!(head(repo).unwrap(), previous);
+        assert_eq!(pending(repo).unwrap().as_ref(), Some(&save.id));
+        let id = save.commit().unwrap();
+        let parent = parent(repo, &id).unwrap();
+        if let Some(previous) = previous {
+            assert_eq!(parent, previous);
+        }
+        assert_eq!(snapshot(repo, &parent).unwrap(), before);
+        assert_eq!(snapshot(repo, &id).unwrap(), after);
+        assert_eq!(history(repo, 1).unwrap()["commits"][0]["message"], message);
+        assert_eq!(
+            git(repo, &["for-each-ref", "--format=%(refname)"], b"").unwrap(),
+            format!("{MAIN}\n").as_bytes()
+        );
+        previous = Some(id);
+        before = after;
+    }
+}
+
+#[test]
+fn interrupted_import_preserves_every_ref_and_can_be_retried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = &tmp.path().join("history.git");
+    let before = pack(b"one");
+    let after = pack(b"two");
+    let head = stage(repo, &before, &before).unwrap().commit().unwrap();
+    transaction(repo, &format!("create refs/velto-import/old {head}\n")).unwrap();
+    let all_refs = || git(repo, &["for-each-ref"], b"").unwrap();
+    let original = all_refs();
+    tree::INTERRUPT_IMPORT.set(true);
+    assert!(stage(repo, &before, &after).is_err());
+    assert_eq!(all_refs(), original);
+    let saved = stage(repo, &before, &after).unwrap().commit().unwrap();
+    assert_eq!(parent(repo, &saved).unwrap(), head);
+    assert_eq!(snapshot(repo, &saved).unwrap(), after);
+    assert_eq!(
+        git(repo, &["rev-parse", "refs/velto-import/old"], b"").unwrap(),
+        format!("{head}\n").as_bytes()
+    );
+}
+
+#[test]
+fn parent_tree_must_have_the_exact_names_modes_and_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = &tmp.path().join("history.git");
+    let before = pack(b"one");
+    let after = pack(b"two");
+    let id = stage(repo, &before, &before).unwrap().commit().unwrap();
+    let listing = git(repo, &["ls-tree", &id], b"").unwrap();
+    let listing = utf8(&listing).unwrap();
+    let extra = listing
+        .lines()
+        .find(|line| line.ends_with("\ttrailer"))
+        .unwrap()
+        .replace("\ttrailer", "\textra");
+    for invalid in [
+        listing.replacen("100644", "100755", 1),
+        listing.replace("prefix", "Prefix"),
+        format!("{listing}{extra}\n"),
+    ] {
+        let tree = git(repo, &["mktree"], invalid.as_bytes()).unwrap();
+        let tree = utf8(&tree).unwrap().trim();
+        let actor = "Example <user@example.org> 1000000000 +0000";
+        let raw = format!("tree {tree}\nauthor {actor}\ncommitter {actor}\n\nReplacement\n");
+        let object = git(
+            repo,
+            &["hash-object", "-w", "-t", "commit", "--stdin"],
+            raw.as_bytes(),
+        )
+        .unwrap();
+        let object = utf8(&object).unwrap().trim();
+        transaction(repo, &format!("update {MAIN} {object} {id}\n")).unwrap();
+        assert!(stage(repo, &before, &after).is_err());
+        assert_eq!(head(repo).unwrap().as_deref(), Some(object));
+        assert!(pending(repo).unwrap().is_none());
+        transaction(repo, &format!("update {MAIN} {id} {object}\n")).unwrap();
+    }
+}
+
+#[test]
+fn normal_save_checks_the_entire_parent_and_defers_unusual_refs_to_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = &tmp.path().join("history.git");
+    let before = pack(b"one");
+    let after = pack(b"two");
+    let id = stage(repo, &before, &before).unwrap().commit().unwrap();
+    let next = || stage(repo, &before, &after);
+    assert!(stage(repo, &pack(b"bad"), &after).is_err());
+    let tree = git(repo, &["rev-parse", &format!("{id}^{{tree}}")], b"").unwrap();
+    let tree = utf8(&tree).unwrap().trim();
+    fs::write(repo.join(MAIN), format!("{tree}\n")).unwrap();
+    assert!(next().is_err());
+    fs::write(repo.join(MAIN), format!("{id}\n")).unwrap();
+    fs::write(repo.join("HEAD"), b"ref: refs/heads/other\n").unwrap();
+    assert!(next().is_err());
+    fs::write(repo.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    transaction(repo, &format!("create refs/velto/unexpected {id}\n")).unwrap();
+    assert!(next().is_err());
+    transaction(repo, &format!("delete refs/velto/unexpected {id}\n")).unwrap();
+    transaction(repo, &format!("create {PENDING} {id}\n")).unwrap();
+    assert!(next().is_err());
+    transaction(repo, &format!("delete {PENDING} {id}\n")).unwrap();
+    git(repo, &["pack-refs", "--all"], b"").unwrap();
+    let saved = next().unwrap().commit().unwrap();
+    assert_eq!(parent(repo, &saved).unwrap(), id);
+    assert_eq!(snapshot(repo, &saved).unwrap(), after);
+}
+
+#[test]
 fn baseline_exact_snapshots_deduplication_and_attribution() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = &tmp.path().join("history.git");

@@ -263,7 +263,11 @@ impl Version {
     }
 
     pub(super) fn matches_bytes(&self, bytes: &[u8]) -> bool {
-        Sha256::digest(bytes)[..] == self.hash
+        self.matches_hash(Sha256::digest(bytes).into())
+    }
+
+    pub(super) fn matches_hash(&self, hash: [u8; 32]) -> bool {
+        hash == self.hash
     }
 
     fn verify_with(

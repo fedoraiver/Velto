@@ -17,6 +17,11 @@ const MARKER: &str = ".velto-history";
 const LOCK: &str = "velto.lock";
 const UNSAFE: &str = "Expected a dedicated local Velto history repository without redirects or configuration changes.";
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn failed(e: io::Error) -> String {
     format!("Cannot access project history. {e}")
 }
@@ -126,14 +131,41 @@ fn check_tree(repo: &Path) -> Result<(), String> {
     for name in [super::MAIN, super::PENDING, super::EXPECTED] {
         let path = repo.join(name);
         if path.try_exists().map_err(failed)? {
-            let mut raw = Vec::new();
-            let file = File::open(&path).map_err(failed)?;
-            access::check_published(&file, &path).map_err(|_| UNSAFE)?;
-            file.take(42).read_to_end(&mut raw).map_err(failed)?;
-            super::oid(super::utf8(&raw)?.strip_suffix('\n').ok_or(UNSAFE)?)?;
+            loose_ref(&path)?;
         }
     }
     Ok(())
+}
+
+fn loose_ref(path: &Path) -> Result<String, String> {
+    let mut raw = Vec::new();
+    let file = File::open(path).map_err(failed)?;
+    access::check_published(&file, path).map_err(|_| UNSAFE)?;
+    file.take(42).read_to_end(&mut raw).map_err(failed)?;
+    let id = super::oid(super::utf8(&raw)?.strip_suffix('\n').ok_or(UNSAFE)?)?;
+    Ok(id.to_owned())
+}
+
+/// Only use the ordinary loose tip when Git cannot have packed refs or
+/// recovery evidence. The batch reader checks the commit type and contents,
+/// and update-ref still compares all three refs before package replacement.
+pub(super) fn loose_main(repo: &Path) -> Result<Option<String>, String> {
+    let main = repo.join(super::MAIN);
+    if !main.try_exists().map_err(failed)?
+        || repo.join("packed-refs").try_exists().map_err(failed)?
+    {
+        return Ok(None);
+    }
+    match fs::read_dir(repo.join("refs/velto")) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Ok(None);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    loose_ref(&main).map(Some)
 }
 
 // Accept Git's ordinary remote declarations for external clients. The engine
@@ -346,6 +378,8 @@ pub(super) fn run<T>(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(failed)?;
+    #[cfg(test)]
+    SPAWNS.set(SPAWNS.get() + 1);
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let errors = child.stderr.take().unwrap();

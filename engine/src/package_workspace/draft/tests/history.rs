@@ -2,6 +2,32 @@
 use super::*;
 
 #[test]
+fn managed_save_builds_one_candidate_and_binds_it_to_one_package_version() {
+    let (_dir, mut shared) = fixture("copy", true);
+    let (_other_dir, mut other) = fixture("copy", true);
+    let before = text(&shared);
+    let after = before.replace("finish", "track extra \"Extra\"\nend\nfinish");
+    let entries = Entries::new();
+    let start = CHECKOUTS.get();
+    let (original, image, plan) = shared
+        .preview_publication(&before, &after, &entries, None)
+        .unwrap();
+    assert!(other.publish_draft(&plan, &image).is_err());
+    assert_eq!(fs::read(&other.package).unwrap(), original);
+
+    fs::write(shared.root.join(FREEZE), b"late edit").unwrap();
+    assert!(shared.publish_draft(&plan, &image).is_err());
+    assert_eq!(fs::read(&shared.package).unwrap(), original);
+    assert_eq!(text(&shared), before);
+    fs::write(shared.root.join(FREEZE), MARKER).unwrap();
+    shared.publish_draft(&plan, &image).unwrap();
+    assert_eq!(CHECKOUTS.get() - start, 1);
+    assert_eq!(fs::read(&shared.package).unwrap(), image);
+    assert_eq!(text(&shared), after);
+    assert!(shared.publish_draft(&plan, &image).is_err());
+}
+
+#[test]
 fn publication_preview_matches_the_package_and_round_trips_media() {
     for mode in ["copy", "symlink"] {
         let (_dir, mut shared) = fixture(mode, true);
@@ -9,7 +35,7 @@ fn publication_preview_matches_the_package_and_round_trips_media() {
         let after = with_media(&before, "third", NEW).replace('\n', "\r\n");
         let entries = Entries::from([(PathBuf::from(NEW), MARKER.to_vec())]);
         let original = fs::read(&shared.package).unwrap();
-        let (old, new) = shared
+        let (old, new, plan) = shared
             .preview_publication(&before, &after, &entries, None)
             .unwrap();
         assert_eq!(old, original);
@@ -32,9 +58,7 @@ fn publication_preview_matches_the_package_and_round_trips_media() {
         assert_eq!(text(&shared), before);
         assert!(!shared.root.join(NEW).exists());
         assert!(!shared.dirty());
-        shared
-            .publish_draft(&before, &after, &entries, None, &new)
-            .unwrap();
+        shared.publish_draft(&plan, &new).unwrap();
         assert_eq!(fs::read(&shared.package).unwrap(), new);
         let (source, retained) = shared.snapshot_delta(&old).unwrap();
         assert_eq!(source, before);
@@ -52,14 +76,15 @@ fn managed_save_rejects_a_history_mismatch_before_installing_any_members() {
     let source = with_media(SOURCE, "new", NEW);
     let entries = Entries::from([(PathBuf::from(NEW), MARKER.to_vec())]);
     let history = Some(b"prepared history".as_slice());
-    let (original, preview) = shared
+    let (original, preview, plan) = shared
         .preview_publication(SOURCE, &source, &entries, history)
         .unwrap();
     let before = Version::read(shared.project()).unwrap();
     for changed in [None, Some(b"modified history".as_slice())] {
-        let reason = shared
-            .publish_draft(SOURCE, &source, &entries, changed, &preview)
-            .unwrap_err();
+        let (_, other, _) = shared
+            .preview_publication(SOURCE, &source, &entries, changed)
+            .unwrap();
+        let reason = shared.publish_draft(&plan, &other).unwrap_err();
         assert!(reason.contains("save preview"), "{reason}");
         shared.verify_original().unwrap();
         before.verify(shared.project()).unwrap();
@@ -67,9 +92,7 @@ fn managed_save_rejects_a_history_mismatch_before_installing_any_members() {
         assert!(!shared.root.join(NEW).exists());
         assert!(!shared.dirty());
     }
-    shared
-        .publish_draft(SOURCE, &source, &entries, history, &preview)
-        .unwrap();
+    shared.publish_draft(&plan, &preview).unwrap();
     assert_eq!(fs::read(&shared.package).unwrap(), preview);
     assert_eq!(shared.saved_history().unwrap().as_deref(), history);
 }

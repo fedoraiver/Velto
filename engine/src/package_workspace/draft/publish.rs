@@ -7,6 +7,16 @@ mod tests;
 use super::*;
 use staging::Preimage;
 
+/// Bind the authorized inputs and inventory to the exact image staged in Git.
+/// Only the workspace that previewed this version may install the changes.
+pub(crate) struct Publication<'a> {
+    original: Arc<Version>,
+    source: &'a str,
+    entries: &'a Entries,
+    target: Index,
+    hash: [u8; 32],
+}
+
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -179,30 +189,20 @@ impl Workspace {
         read_text(&self.root, &self.baseline)
     }
 
-    fn publication_candidate(
+    /// Check the overlay in a disposable sparse checkout once. Keep only
+    /// immutable inputs and receipts across Git preparation.
+    pub(crate) fn preview_publication<'a>(
         &self,
         expected: &str,
-        source: &str,
-        entries: &Entries,
-    ) -> Result<(Self, Index), String> {
+        source: &'a str,
+        entries: &'a Entries,
+        history: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, Vec<u8>, Publication<'a>), String> {
         if self.draft.is_some() || self.base_text()? != expected {
             return Err("The shared package source changed.".into());
         }
         let mut candidate = self.fork_draft(false)?;
         let target = candidate.restore_indexed(source, entries)?;
-        Ok((candidate, target))
-    }
-
-    /// Build the same candidate as publication in a private checkout. Compare
-    /// streamed bytes with the authorized delta, including borrowed media.
-    pub(crate) fn preview_publication(
-        &self,
-        before: &str,
-        after: &str,
-        entries: &Entries,
-        history: Option<&[u8]>,
-    ) -> Result<(Vec<u8>, Vec<u8>), String> {
-        let (candidate, target) = self.publication_candidate(before, after, entries)?;
         let (bytes, written) = package::preview(&candidate.root, &self.mode, history, &|name| {
             candidate.member_root(name).join(name)
         })
@@ -211,61 +211,61 @@ impl Workspace {
             return Err("The proposed package changed during preview.".into());
         }
         self.check(&self.baseline).map_err(error)?;
-        Ok((self.original.verified_bytes(&self.package)?, bytes))
+        let plan = Publication {
+            original: Arc::clone(&self.original),
+            source,
+            entries,
+            target,
+            hash: digest(&bytes),
+        };
+        Ok((self.original.verified_bytes(&self.package)?, bytes, plan))
     }
 
     /// The session has authorized the actor and merged the text and pool.
     /// Recheck the shared preimage and the exact staged package on every retry.
     pub(crate) fn publish_draft(
         &mut self,
-        expected: &str,
-        source: &str,
-        entries: &Entries,
-        history: Option<&[u8]>,
+        plan: &Publication<'_>,
         preview: &[u8],
     ) -> Result<(), String> {
-        let (candidate, accepted) = self.publication_candidate(expected, source, entries)?;
+        self.check_writer()?;
+        if !Arc::ptr_eq(&self.original, &plan.original) {
+            return Err("The package changed after the save preview.".into());
+        }
+        let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
+        temp.write_all(preview).map_err(error)?;
         let base = self.baseline.clone();
-        self.publish_checkout(
+        self.publish_staged(
             &base,
-            source,
-            entries,
-            history,
-            (candidate, accepted),
-            preview,
+            plan.source,
+            plan.entries,
+            &plan.target,
+            temp,
+            plan.hash,
         )
     }
 
-    pub(super) fn publish_checkout(
+    pub(super) fn publish_staged(
         &mut self,
         base: &Index,
         source: &str,
         entries: &Entries,
-        history: Option<&[u8]>,
-        (candidate, accepted): (Self, Index),
-        preview: &[u8],
+        written: &Index,
+        temp: NamedTempFile,
+        hash: [u8; 32],
     ) -> Result<(), String> {
-        let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
-        let written = package::encode(
-            &candidate.root,
-            temp.as_file_mut(),
-            &self.mode,
-            history,
-            &|name| candidate.member_root(name).join(name),
-        )
-        .map_err(error)?;
         temp.as_file().sync_all().map_err(error)?;
         let name = temp.path().to_owned();
         let next = Version::staged(&temp).map_err(error)?;
         // The member index excludes saved history and the package envelope.
         // Bind both to the exact image used for the prepared Git version.
-        if written != accepted || !next.matches_bytes(preview) {
+        if !next.matches_hash(hash) {
             return Err("The package changed after the save preview.".into());
         }
         self.verify_original()?;
         let published = temp.as_file().try_clone().map_err(error)?;
         let origin = self.install_from(base, source, entries, |target| {
-            if *target != written {
+            if target != written {
                 return Err("The proposed package changed before publication.".into());
             }
             let origin = self.origin.updated(&self.root, target)?;
@@ -285,7 +285,7 @@ impl Workspace {
         })?;
         self.original = Arc::new(next.after_publish(published));
         self.origin = origin;
-        self.baseline = written;
+        self.baseline = written.clone();
         Ok(())
     }
 

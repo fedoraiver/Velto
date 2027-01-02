@@ -240,7 +240,7 @@ impl Session {
         } else {
             next.revision
         };
-        let (before, after) = head
+        let (before, after, plan) = head
             .workspace
             .preview_publication(
                 &head.document.source,
@@ -255,13 +255,7 @@ impl Session {
         }
         let head = self.drafts.head.as_mut().ok_or_else(denied)?;
         head.workspace
-            .publish_draft(
-                &head.document.source,
-                &next.source,
-                &entries,
-                archive.as_deref(),
-                &after,
-            )
+            .publish_draft(&plan, &after)
             .map_err(changed)?;
         head.previous_recovery = previous_recovery;
         // The outer package is durable. Never return a retryable edit error

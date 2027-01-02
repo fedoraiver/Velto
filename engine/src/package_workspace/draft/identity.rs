@@ -293,13 +293,25 @@ impl Workspace {
         let mut candidate = self.fork_indexed(false, &index, &physical)?;
         let target = candidate.restore_indexed(after, &Entries::new())?;
         self.verify_freezes(&target, None)?;
-        self.publish_checkout(
+        let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
+        let written = package::encode(
+            &candidate.root,
+            temp.as_file_mut(),
+            &self.mode,
+            None,
+            &|name| candidate.member_root(name).join(name),
+        )
+        .map_err(error)?;
+        if written != target {
+            return Err("The package changed after the save preview.".into());
+        }
+        self.publish_staged(
             &physical,
             after,
             &Entries::new(),
-            None,
-            (candidate, target),
-            expected,
+            &written,
+            temp,
+            Sha256::digest(expected).into(),
         )
     }
 }

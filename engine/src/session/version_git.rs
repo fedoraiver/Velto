@@ -16,7 +16,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(super) const MAIN: &str = "refs/heads/main";
@@ -147,33 +146,6 @@ fn description(author: &str, coauthors: &[String], message: &str) -> Result<Stri
     Ok(body)
 }
 
-fn commit_object(
-    repo: &Path,
-    tree: &str,
-    parent: Option<&str>,
-    author: &str,
-    committer: &str,
-    body: &str,
-) -> Result<String, String> {
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "Invalid Git timestamp.")?
-        .as_secs();
-    let mut raw = format!("tree {tree}\n");
-    if let Some(id) = parent {
-        raw.push_str(&format!("parent {id}\n"));
-    }
-    raw.push_str(&format!(
-        "author {author} {time} +0000\ncommitter {committer} {time} +0000\n\n{body}"
-    ));
-    let out = git(
-        repo,
-        &["hash-object", "-w", "-t", "commit", "--stdin"],
-        raw.as_bytes(),
-    )?;
-    Ok(oid(utf8(&out)?.trim_end())?.into())
-}
-
 fn transaction(repo: &Path, commands: &str) -> Result<(), String> {
     git(
         repo,
@@ -301,27 +273,39 @@ pub(super) fn prepare(
     let changed = (before != after).then(|| tree::parts(after)).transpose()?;
     runner::initialize(repo)?;
     let guard = lock(repo)?;
-    let mut known = tree::Cache::new();
-    let old = recover(repo, refs(repo)?, &base, &mut known)?;
-    let mut id = if let Some(id) = &old {
+    let (old, known) = if let Some(id) = runner::loose_main(repo)? {
+        let known = tree::verify_tip(repo, &id, &base)?;
+        (Some(id), known)
+    } else {
+        let mut known = tree::Cache::new();
+        let old = recover(repo, refs(repo)?, &base, &mut known)?;
+        (old, known)
+    };
+    let mut commits = Vec::new();
+    if old.is_some() {
         guard.note_publication()?;
-        id.clone()
     } else {
         let baseline = "Velto <history@velto.invalid>";
-        let tree = tree::store(repo, &base, &mut known)?;
-        commit_object(
-            repo,
-            &tree,
-            None,
-            baseline,
-            baseline,
-            "Initial project package\n",
-        )?
-    };
-    if let Some(parts) = changed {
-        let tree = tree::store(repo, &parts, &mut known)?;
-        id = commit_object(repo, &tree, Some(&id), &author, &committer, &body)?;
+        commits.push(tree::Commit {
+            parts: &base,
+            author: baseline,
+            committer: baseline,
+            body: "Initial project package\n",
+        });
     }
+    if let Some(parts) = &changed {
+        commits.push(tree::Commit {
+            parts,
+            author: &author,
+            committer: &committer,
+            body: &body,
+        });
+    }
+    let id = if commits.is_empty() {
+        old.clone().ok_or(CONFLICT)?
+    } else {
+        tree::store(repo, old.as_deref(), &commits, known)?
+    };
     let staged = old.as_ref() != Some(&id);
     guard.verify(repo)?;
     if staged {

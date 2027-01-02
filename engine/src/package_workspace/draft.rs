@@ -15,6 +15,11 @@ use tempfile::TempDir;
 
 type Entries = BTreeMap<PathBuf, Vec<u8>>;
 
+#[cfg(test)]
+thread_local! {
+    static CHECKOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct Draft {
     pub(super) home: TempDir,
     pub(super) base: Index,
@@ -123,6 +128,8 @@ impl Workspace {
     }
 
     fn fork_indexed(&self, desktop: bool, index: &Index, physical: &Index) -> Result<Self, String> {
+        #[cfg(test)]
+        CHECKOUTS.set(CHECKOUTS.get() + 1);
         let _tree = self.check(physical).map_err(error)?;
         let parent = std::env::temp_dir().canonicalize().map_err(error)?;
         Directories::new(vec![parent.clone()]).map_err(error)?;
