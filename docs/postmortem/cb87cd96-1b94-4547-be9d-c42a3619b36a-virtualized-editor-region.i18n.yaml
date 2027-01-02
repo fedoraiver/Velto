@@ -7,6 +7,9 @@
 /keep-virtualized-editor-regions-inside-the-studio-viewport/cause-and-fix:
   en: 8991dc9d6a1fd088
   zh: 73eafa0c945863aa
+/keep-virtualized-editor-regions-inside-the-studio-viewport/scrolling-exposed-two-rounding-steps:
+  en: 24ca062e6223a1bd
+  zh: 54c860b87811e6f5
 /keep-virtualized-editor-regions-inside-the-studio-viewport/verification-and-limits:
-  en: e3b7ca4015f4ea08
-  zh: f58adecf67bb1330
+  en: 2b8b4deb67a9e1c8
+  zh: fbc1ef5064be89be
