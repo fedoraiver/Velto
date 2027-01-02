@@ -5,6 +5,12 @@
 ))]
 mod clap;
 #[cfg(any(
+    all(test, target_pointer_width = "64"),
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod clap_ffi;
+#[cfg(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]

@@ -31,14 +31,16 @@ impl Frame {
             req.active.store(true, Ordering::Release);
             let mut width = 0;
             let mut height = 0;
-            if !api.size?(plugin, &mut width, &mut height)
+            if !api.get_size?(plugin, &mut width, &mut height)
                 || !valid(width, height)
                 || !frame.window.resize(width, height)
-                || !api.parent?(
+                || !api.set_parent?(
                     plugin,
                     &Parent {
                         api: PLATFORM.as_ptr(),
-                        view: frame.window.parent()?,
+                        __bindgen_anon_1: View {
+                            cocoa: frame.window.parent()?,
+                        },
                     },
                 )
                 || !api.show?(plugin)

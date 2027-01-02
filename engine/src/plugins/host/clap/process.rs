@@ -56,7 +56,7 @@ unsafe extern "C" fn reject_output(_: *const Output, _: *const Header) -> bool {
 }
 
 fn fixed(value: f64) -> i64 {
-    (value * 2_147_483_648.).round() as i64
+    (value * ffi::CLAP_BEATTIME_FACTOR as f64).round() as i64
 }
 
 fn transport(b: &Block, stage: usize) -> Transport {
@@ -64,20 +64,27 @@ fn transport(b: &Block, stage: usize) -> Transport {
     // The shared clock carries quarter positions (including loop endpoints),
     // tempo and meter. Do not advertise a seconds timeline without loop times.
     Transport {
-        header: Header::new::<Transport>(9, 0),
-        flags: 1 | 2 | 8 | (ctx.playing << 4) | (b.cycling << 6),
-        beats: fixed(ctx.quarter),
-        seconds: 0,
+        header: Header::new::<Transport>(ffi::CLAP_EVENT_TRANSPORT as u16, 0),
+        flags: (ffi::CLAP_TRANSPORT_HAS_TEMPO
+            | ffi::CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+            | ffi::CLAP_TRANSPORT_HAS_TIME_SIGNATURE) as u32
+            | ctx
+                .playing
+                .wrapping_mul(ffi::CLAP_TRANSPORT_IS_PLAYING as u32)
+            | b.cycling
+                .wrapping_mul(ffi::CLAP_TRANSPORT_IS_LOOP_ACTIVE as u32),
+        song_pos_beats: fixed(ctx.quarter),
+        song_pos_seconds: 0,
         tempo: ctx.tempo,
         tempo_inc: 0.,
-        loop_start: fixed(b.cycle_start),
-        loop_end: fixed(b.cycle_end),
+        loop_start_beats: fixed(b.cycle_start),
+        loop_end_beats: fixed(b.cycle_end),
         loop_start_seconds: 0,
         loop_end_seconds: 0,
-        bar: fixed(ctx.bar),
+        bar_start: fixed(ctx.bar),
         bar_number: ctx.bar_number,
-        numerator: ctx.numerator as u16,
-        denominator: ctx.denominator as u16,
+        tsig_num: ctx.numerator as u16,
+        tsig_denom: ctx.denominator as u16,
     }
 }
 
@@ -145,11 +152,14 @@ impl Processor {
             self.events.push((
                 self.events.len(),
                 Event::Parameter(Value {
-                    header: Header::new::<Value>(5, p.offset.into()),
-                    id: p.id,
+                    header: Header::new::<Value>(
+                        ffi::CLAP_EVENT_PARAM_VALUE as u16,
+                        p.offset.into(),
+                    ),
+                    param_id: p.id,
                     cookie: null_mut(),
                     note_id: -1,
-                    port: -1,
+                    port_index: -1,
                     channel: -1,
                     key: -1,
                     value: if range.stepped { plain.trunc() } else { plain },
@@ -198,7 +208,7 @@ impl Processor {
         if self.running {
             // SAFETY: runs exactly once after a successful start, before join.
             unsafe {
-                ((*self.handle).stop.unwrap())(self.handle);
+                ((*self.handle).stop_processing.unwrap())(self.handle);
             }
             self.running = false;
         }
@@ -214,36 +224,36 @@ impl Processor {
             return false;
         };
         let events = Input {
-            ctx: (&raw const self.events).cast(),
-            size,
-            get,
+            ctx: (&raw const self.events).cast_mut().cast(),
+            size: Some(size),
+            get: Some(get),
         };
         let outgoing = Output {
             ctx: null_mut(),
-            push: reject_output,
+            try_push: Some(reject_output),
         };
         let clock = transport(block, self.stage);
         let process = Process {
-            steady: self.steady,
-            frames: block.frames,
+            steady_time: self.steady,
+            frames_count: block.frames,
             transport: &clock,
-            inputs: if inputs.is_empty() {
+            audio_inputs: if inputs.is_empty() {
                 null()
             } else {
                 inputs.as_ptr()
             },
-            outputs: outputs.as_mut_ptr(),
-            input_count: inputs.len() as u32,
-            output_count: outputs.len() as u32,
-            events: &events,
-            outgoing: &outgoing,
+            audio_outputs: outputs.as_mut_ptr(),
+            audio_inputs_count: inputs.len() as u32,
+            audio_outputs_count: outputs.len() as u32,
+            in_events: &events,
+            out_events: &outgoing,
         };
         // SAFETY: the plugin borrows the preallocated planes, event list and
         // clock only for this call. All audio-thread lifecycle calls stay here.
         unsafe {
             let plugin = &*self.handle;
             if !self.running {
-                self.running = (plugin.start.unwrap())(self.handle);
+                self.running = (plugin.start_processing.unwrap())(self.handle);
                 if !self.running {
                     return false;
                 }
@@ -253,7 +263,8 @@ impl Processor {
             self.next = block.continuous + i64::from(block.frames);
             self.steady += i64::from(block.frames);
             if self.restart.load(Ordering::Acquire)
-                || !(1..=4).contains(&(plugin.process.unwrap())(self.handle, &process))
+                || !(ffi::CLAP_PROCESS_CONTINUE as i32..=ffi::CLAP_PROCESS_SLEEP as i32)
+                    .contains(&(plugin.process.unwrap())(self.handle, &process))
                 || self.restart.load(Ordering::Acquire)
             {
                 return false;

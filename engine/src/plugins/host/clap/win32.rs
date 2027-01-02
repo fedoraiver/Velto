@@ -129,11 +129,11 @@ impl Frame {
             req.active.store(true, Ordering::Release);
             if !frame.live()
                 || !frame.scale()
-                || !api.parent.unwrap()(
+                || !api.set_parent.unwrap()(
                     plugin,
                     &Parent {
                         api: PLATFORM.as_ptr(),
-                        view: hwnd,
+                        __bindgen_anon_1: View { win32: hwnd },
                     },
                 )
                 || !frame.show()
@@ -334,11 +334,13 @@ impl Frame {
         // SAFETY: the CLAP win32 API measures the embedded area in physical pixels.
         unsafe {
             self.dpi = GetDpiForWindow(self.hwnd).max(1);
-            if let Some(set) = self.api.scale {
+            if let Some(set) = self.api.set_scale {
                 set(self.plugin, f64::from(self.dpi) / 96.);
             }
             let (mut w, mut h) = (0, 0);
-            self.live() && self.api.size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h)
+            self.live()
+                && self.api.get_size.unwrap()(self.plugin, &mut w, &mut h)
+                && self.resize(w, h)
         }
     }
 
@@ -349,7 +351,7 @@ impl Frame {
     ) -> velto_protocol::editor_surface::ScaleStatus {
         use velto_protocol::editor_surface::ScaleStatus;
         self.dpi = dpi;
-        let Some(set) = self.api.scale else {
+        let Some(set) = self.api.set_scale else {
             return ScaleStatus::Unsupported;
         };
         // SAFETY: the embedded view and GUI extension live on this thread.
@@ -358,7 +360,7 @@ impl Frame {
                 return ScaleStatus::Unsupported;
             }
             let (mut w, mut h) = (0, 0);
-            if self.api.size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h) {
+            if self.api.get_size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h) {
                 ScaleStatus::Applied
             } else {
                 ScaleStatus::Error
@@ -378,7 +380,7 @@ impl Frame {
             if self.api.can_resize.is_some_and(|can| can(self.plugin))
                 && self
                     .api
-                    .adjust
+                    .adjust_size
                     .is_some_and(|adjust| adjust(self.plugin, &mut w, &mut h))
                 && valid(w, h)
                 && (w, h) != self.size

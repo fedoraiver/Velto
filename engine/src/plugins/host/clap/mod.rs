@@ -46,14 +46,16 @@ unsafe extern "C" fn rescan_notes(host: *const Host, flags: u32) {
     // Initialization and state restore precede our full port scan. Once it
     // starts, only name changes leave the selected event address intact.
     // SAFETY: the boxed request flags live through plugin.destroy.
-    let requests = unsafe { &*(*host).data.cast::<Requests>() };
-    if flags & !(1 << 1) != 0 && requests.ports_fixed.load(Ordering::Acquire) {
+    let requests = unsafe { &*(*host).host_data.cast::<Requests>() };
+    if flags & !(ffi::CLAP_NOTE_PORTS_RESCAN_NAMES as u32) != 0
+        && requests.ports_fixed.load(Ordering::Acquire)
+    {
         requests.restart.store(true, Ordering::Release);
     }
 }
 static NOTE_PORTS: HostNotePorts = HostNotePorts {
-    supported: dialects,
-    rescan: rescan_notes,
+    supported_dialects: Some(dialects),
+    rescan: Some(rescan_notes),
 };
 unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_void {
     if id.is_null() {
@@ -61,10 +63,10 @@ unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_vo
     }
     // SAFETY: CLAP supplies a terminated extension ID.
     let id = unsafe { CStr::from_ptr(id) };
-    if id == c"clap.gui" {
+    if id == ffi::CLAP_EXT_GUI {
         return gui::host();
     }
-    if id == c"clap.note-ports" {
+    if id == ffi::CLAP_EXT_NOTE_PORTS {
         (&raw const NOTE_PORTS).cast()
     } else {
         null()
@@ -72,13 +74,13 @@ unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_vo
 }
 unsafe extern "C" fn restart(host: *const Host) {
     // SAFETY: the boxed host and request flags live through plugin.destroy.
-    let requests = unsafe { &*(*host).data.cast::<Requests>() };
+    let requests = unsafe { &*(*host).host_data.cast::<Requests>() };
     requests.restart.store(true, Ordering::Release);
 }
 unsafe extern "C" fn callback(host: *const Host) {
     // SAFETY: host_data is the stable allocation owned by the instance.
     unsafe {
-        (*(*host).data.cast::<Requests>())
+        (*(*host).host_data.cast::<Requests>())
             .callback
             .store(true, Ordering::Release);
     }
@@ -135,7 +137,7 @@ impl Instance {
     // SAFETY: T must be the interface corresponding to the static extension ID.
     unsafe fn extension<T>(&self, id: &CStr) -> Option<&T> {
         unsafe {
-            ((*self.handle).extension.unwrap())(self.handle, id.as_ptr())
+            ((*self.handle).get_extension.unwrap())(self.handle, id.as_ptr())
                 .cast::<T>()
                 .as_ref()
         }
@@ -161,16 +163,16 @@ impl Instance {
             .role;
         let requests = Box::<Requests>::default();
         let host = Box::new(Host {
-            version: [1, 2, 11],
-            data: (&raw const *requests).cast(),
+            clap_version: ffi::VERSION,
+            host_data: (&raw const *requests).cast_mut().cast(),
             name: c"Velto".as_ptr(),
             vendor: c"Velto".as_ptr(),
             url: c"https://github.com/fedoraiver/Velto".as_ptr(),
-            release: concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast(),
-            extension,
-            restart,
-            process: request_process,
-            callback,
+            version: concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast(),
+            get_extension: Some(extension),
+            request_restart: Some(restart),
+            request_process: Some(request_process),
+            request_callback: Some(callback),
         });
         // SAFETY: the owning rack retains the module and this instance retains
         // both allocations past destroy. Creation and activation are main-thread.
@@ -195,16 +197,16 @@ impl Instance {
             if plugin.destroy.is_none()
                 || plugin.activate.is_none()
                 || plugin.deactivate.is_none()
-                || plugin.start.is_none()
-                || plugin.stop.is_none()
+                || plugin.start_processing.is_none()
+                || plugin.stop_processing.is_none()
                 || plugin.process.is_none()
-                || plugin.extension.is_none()
-                || plugin.callback.is_none()
+                || plugin.get_extension.is_none()
+                || plugin.on_main_thread.is_none()
                 || plugin.reset.is_none()
             {
                 return Err("Invalid CLAP instance or mismatched descriptor".into());
             }
-            let role = instance_role(plugin.descriptor, id)
+            let role = instance_role(plugin.desc.cast(), id)
                 .ok_or("Invalid CLAP instance or mismatched descriptor")?;
             let init = velto_protocol::editor_timeline::span(
                 velto_protocol::editor_timeline::Stage::VendorInit,
@@ -213,9 +215,17 @@ impl Instance {
                 return Err("CLAP plugin initialization failed".into());
             }
             init.finish(true);
-            if let Some(render) = instance.extension::<Render>(c"clap.render") {
-                if (offline && (render.realtime_only)(handle))
-                    || !(render.set)(handle, i32::from(offline))
+            if let Some(render) = instance.extension::<Render>(ffi::CLAP_EXT_RENDER) {
+                let mode = if offline {
+                    ffi::CLAP_RENDER_OFFLINE
+                } else {
+                    ffi::CLAP_RENDER_REALTIME
+                };
+                if (offline
+                    && render
+                        .has_hard_realtime_requirement
+                        .is_none_or(|hard| hard(handle)))
+                    || !render.set.is_some_and(|set| set(handle, mode as i32))
                 {
                     return Err("CLAP plugin rejected the requested rendering mode".into());
                 }
@@ -232,7 +242,7 @@ impl Instance {
             instance.check_ports(buses, factory_role, role)?;
             if !offline {
                 instance.gui = instance
-                    .extension::<gui::Api>(c"clap.gui")
+                    .extension::<gui::Api>(ffi::CLAP_EXT_GUI)
                     .copied()
                     .filter(|api| api.supported(handle));
             }
@@ -256,7 +266,7 @@ impl Instance {
         // fixed-size port records, all borrowed strings stay inside this call.
         unsafe {
             let audio = self
-                .extension::<Ports<AudioPort>>(c"clap.audio-ports")
+                .extension::<AudioPorts>(ffi::CLAP_EXT_AUDIO_PORTS)
                 .ok_or("Missing CLAP audio ports")?;
             let count = audio.count.ok_or("Missing CLAP audio port count")?;
             let get = audio
@@ -266,7 +276,7 @@ impl Instance {
                 AudioInputs::classify(count(self.handle, true), factory_role, role, self.stage)?;
             let outputs = count(self.handle, false);
             let instrument = inputs.is_instrument();
-            let notes = if let Some(api) = self.extension::<Ports<NotePort>>(c"clap.note-ports") {
+            let notes = if let Some(api) = self.extension::<NotePorts>(ffi::CLAP_EXT_NOTE_PORTS) {
                 let count = api.count.ok_or("Missing CLAP note port count")?;
                 let get = api
                     .get
@@ -294,10 +304,10 @@ impl Instance {
                     let side = ports::direction(input);
                     return Err(format!("Cannot read CLAP {side} port {index}"));
                 }
-                let kind = if port.kind.is_null() {
+                let kind = if port.port_type.is_null() {
                     c""
                 } else {
-                    CStr::from_ptr(port.kind)
+                    CStr::from_ptr(port.port_type)
                 };
                 port.validate(input, index, kind)
             })?;
@@ -315,52 +325,56 @@ impl Instance {
         // SAFETY: main-thread extension calls copy each descriptor and startup
         // value before activation. The processor never retains a plugin cookie.
         unsafe {
-            let Some(api) = self.extension::<Params>(c"clap.params") else {
+            let Some(api) = self.extension::<Params>(ffi::CLAP_EXT_PARAMS) else {
                 return Ok(());
             };
-            let count = (api.count)(self.handle);
+            let count = (api.count.ok_or("Missing CLAP parameter count")?)(self.handle);
             if count > 4096 {
                 return Err("CLAP parameter count exceeds 4096".into());
             }
             for i in 0..count {
                 let mut p: ParamInfo = std::mem::zeroed();
                 let mut value = 0.;
-                if !(api.info)(self.handle, i, &mut p)
-                    || p.id == u32::MAX
-                    || !(api.value)(self.handle, p.id, &mut value)
-                    || !(p.max - p.min).is_finite()
-                    || p.min >= p.max
-                    || !(p.min..=p.max).contains(&p.default)
-                    || !(p.min..=p.max).contains(&value)
+                if !api.get_info.is_some_and(|get| get(self.handle, i, &mut p))
+                    || p.id == ffi::CLAP_INVALID_ID
+                    || !api
+                        .get_value
+                        .is_some_and(|get| get(self.handle, p.id, &mut value))
+                    || !(p.max_value - p.min_value).is_finite()
+                    || p.min_value >= p.max_value
+                    || !(p.min_value..=p.max_value).contains(&p.default_value)
+                    || !(p.min_value..=p.max_value).contains(&value)
                 {
                     return Err(format!("Invalid CLAP parameter at index {i}"));
                 }
-                let stepped = p.flags & 1 != 0;
+                let (min, max) = (p.min_value, p.max_value);
+                let stepped = p.flags & ffi::CLAP_PARAM_IS_STEPPED as u32 != 0;
                 if stepped
-                    && (p.min.fract() != 0.
-                        || p.max.fract() != 0.
-                        || p.max - p.min > u32::MAX as f64)
+                    && (min.fract() != 0. || max.fract() != 0. || max - min > u32::MAX as f64)
                 {
                     return Err("Unsupported stepped CLAP range".into());
                 }
-                let name = p.name.split(|&b| b == 0).next().unwrap();
-                let title = std::str::from_utf8(name)
+                // C char may be signed. Keep the read bounded to this inline array.
+                let bytes = p.name.map(|b| b as u8);
+                let title = std::str::from_utf8(bytes.split(|&b| b == 0).next().unwrap())
                     .map_err(|_| "Invalid CLAP parameter name")?
                     .to_owned();
-                let declared_automatable = p.flags & (1 << 5) != 0;
-                let automatable = declared_automatable && p.flags & ((1 << 2) | (1 << 3)) == 0;
+                let declared_automatable = p.flags & ffi::CLAP_PARAM_IS_AUTOMATABLE as u32 != 0;
+                let automatable = declared_automatable
+                    && p.flags & (ffi::CLAP_PARAM_IS_HIDDEN | ffi::CLAP_PARAM_IS_READONLY) as u32
+                        == 0;
                 params.push(Param {
                     id: p.id,
                     title,
                     declared_automatable,
-                    value: (value - p.min) / (p.max - p.min),
-                    steps: if stepped { (p.max - p.min) as u32 } else { 0 },
+                    value: (value - min) / (max - min),
+                    steps: if stepped { (max - min) as u32 } else { 0 },
                     automatable,
                 });
                 ranges.push(Range {
                     id: p.id,
-                    min: p.min,
-                    max: p.max,
+                    min,
+                    max,
                     stepped,
                     automatable,
                 });
@@ -452,7 +466,7 @@ impl Instance {
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             // SAFETY: deferred to the worker's owning main thread.
             unsafe {
-                ((*self.handle).callback.unwrap())(self.handle);
+                ((*self.handle).on_main_thread.unwrap())(self.handle);
             }
         }
     }
@@ -464,12 +478,16 @@ impl Instance {
         // SAFETY: active, on the main thread. The worker rejects changes
         // to latency or tail after the initial handshake.
         unsafe {
-            let frames = |name: &CStr| {
-                self.extension::<Frames>(name)
-                    .map_or(0, |api| (api.get)(self.handle))
+            let latency_frames = match self.extension::<Latency>(ffi::CLAP_EXT_LATENCY) {
+                Some(api) => {
+                    (api.get.ok_or("Missing CLAP latency callback")?)(self.handle) as usize
+                }
+                None => 0,
             };
-            let latency_frames = frames(c"clap.latency") as usize;
-            let tail = frames(c"clap.tail");
+            let tail = match self.extension::<Tail>(ffi::CLAP_EXT_TAIL) {
+                Some(api) => (api.get.ok_or("Missing CLAP tail callback")?)(self.handle),
+                None => 0,
+            };
             let focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
             Ok(Info {
                 editor_supported: self.gui.is_some(),
