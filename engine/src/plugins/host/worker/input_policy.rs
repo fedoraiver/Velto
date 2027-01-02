@@ -21,6 +21,10 @@ pub(super) fn live_frame(channel: &Mailbox, published: u64) -> bool {
         }
 }
 
+pub(super) fn wheel(event: Input) -> bool {
+    matches!(event.kind, Input::WHEEL | Input::HORIZONTAL)
+}
+
 pub(super) trait Windows {
     fn active_owner(&self) -> Option<HWND>;
     fn owns(&self, target: HWND) -> bool;

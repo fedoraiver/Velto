@@ -128,8 +128,52 @@ pub(super) struct Viewport {
     pub bounds: (i32, i32, i32, i32),
 }
 
-/// The window and its region share the same physical pixel origin. A
-/// viewport beyond the client is empty, never a request to shift content.
+/// Scroll and desktop placement stay in physical pixels. Only the final
+/// window region and relayed pointer positions use the HWND's own units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FramePixels {
+    physical: (i32, i32),
+    logical: (i32, i32),
+}
+
+impl FramePixels {
+    pub(super) fn new(physical: (i32, i32), logical: (i32, i32)) -> Option<Self> {
+        (logical.0 > 0 && logical.1 > 0 && logical.0 <= physical.0 && logical.1 <= physical.1)
+            .then_some(Self { physical, logical })
+    }
+
+    /// Map physical pixel centers. Captured drags can leave any client edge.
+    pub(super) fn point(self, x: i16, y: i16) -> [i32; 2] {
+        let axis = |p: i16, physical: i32, logical: i32| {
+            let center = (2 * i64::from(p) + 1) * i64::from(logical);
+            center.div_euclid(2 * i64::from(physical)) as i32
+        };
+        [
+            axis(x, self.physical.0, self.logical.0),
+            axis(y, self.physical.1, self.logical.1),
+        ]
+    }
+
+    /// Keep only whole logical pixels inside the viewport. Remove every
+    /// logical pixel touched by a hole, including fractions at either edge.
+    pub(super) fn region(
+        self,
+        (l, t, r, b): (i32, i32, i32, i32),
+        hole: bool,
+    ) -> (i32, i32, i32, i32) {
+        let edge = |p: i32, physical: i32, logical: i32, up: bool| {
+            let scaled = i64::from(p) * i64::from(logical);
+            let bias = if up { physical - 1 } else { 0 };
+            ((scaled + i64::from(bias)) / i64::from(physical)) as i32
+        };
+        let x = |p, up| edge(p, self.physical.0, self.logical.0, up);
+        let y = |p, up| edge(p, self.physical.1, self.logical.1, up);
+        let (left, top) = (x(l, !hole), y(t, !hole));
+        (left, top, x(r, hole).max(left), y(b, hole).max(top))
+    }
+}
+
+/// A viewport beyond the client is empty, never a request to shift content.
 pub(super) fn viewport(surface: EditorSurface, plan: Plan, client: (i32, i32)) -> Option<Viewport> {
     let Plan::Show {
         x,
@@ -460,6 +504,23 @@ mod tests {
     }
 
     #[test]
+    fn direct_region_rounds_inward_and_subtracts_every_touched_overlay_pixel() {
+        let size = (1920, 1329);
+        let pixels = FramePixels::new(size, (1280, 886)).unwrap();
+        let viewport = (0, 0, 1872, 1085);
+        assert_eq!(pixels.region(viewport, false), (0, 0, 1248, 723));
+        assert_eq!(pixels.region((1, 2, 1871, 1085), false), (1, 2, 1247, 723));
+        assert_eq!(pixels.region((1, 2, 1871, 1085), true), (0, 1, 1248, 724));
+        assert_eq!(pixels.region((1, 1, 2, 2), false), (1, 1, 1, 1));
+        assert_eq!(pixels.region((1, 1, 2, 2), true), (0, 0, 2, 2));
+        let native = FramePixels::new(size, size).unwrap();
+        assert_eq!(native.region(viewport, false), viewport);
+        assert_eq!(native.region(viewport, true), viewport);
+        assert!(FramePixels::new(size, (0, 886)).is_none());
+        assert!(FramePixels::new((1280, 885), (1280, 886)).is_none());
+    }
+
+    #[test]
     fn direct_region_tracks_scroll_negative_monitor_and_clipped_menu_edges() {
         use velto_protocol::editor_surface::Occlusion;
         let mut s = surface();
@@ -488,6 +549,14 @@ mod tests {
         assert_eq!(
             s.client_occlusions(view.bounds).collect::<Vec<_>>(),
             [(490, 285, 800, 520)]
+        );
+        let pixels = FramePixels::new((1920, 520), (1280, 347)).unwrap();
+        assert_eq!(pixels.region(view.bounds, false), (267, 167, 533, 347));
+        assert_eq!(
+            s.client_occlusions(view.bounds)
+                .map(|hole| pixels.region(hole, true))
+                .collect::<Vec<_>>(),
+            [(326, 190, 534, 347)]
         );
         assert!(viewport(s, p, (400, 520)).is_none());
         assert!(viewport(s, Plan::Hide, (1920, 960)).is_none());

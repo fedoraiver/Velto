@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
     Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR},
     System::Threading::GetCurrentThreadId,
-    UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+    UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
 const POSITION: u32 = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
@@ -136,6 +136,55 @@ fn client_size(window: HWND) -> Option<(i32, i32)> {
     // SAFETY: only the checked frame is queried on its owning thread.
     (unsafe { GetClientRect(window, &mut r) } != 0 && r.right > 0 && r.bottom > 0)
         .then_some((r.right, r.bottom))
+}
+
+/// Scope only geometry queries to the verified frame's awareness. Drop this
+/// before SetWindowRgn, message delivery or any other vendor callback.
+pub(super) struct FrameSpace {
+    pub(super) pixels: surface::FramePixels,
+    previous: DPI_AWARENESS_CONTEXT,
+}
+
+impl FrameSpace {
+    pub(super) fn enter(frame: HWND, physical: (i32, i32)) -> Option<Self> {
+        let mut space = Self {
+            pixels: surface::FramePixels::new(physical, physical)?,
+            previous: null_mut(),
+        };
+        // SAFETY: both callers checked this worker's root and physical extent.
+        unsafe {
+            let context = GetWindowDpiAwarenessContext(frame);
+            if context.is_null() {
+                return None;
+            }
+            if AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_UNAWARE) != 0 {
+                if GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+                    != DPI_AWARENESS_PER_MONITOR_AWARE
+                {
+                    return None;
+                }
+                space.previous = SetThreadDpiAwarenessContext(context);
+                if space.previous.is_null() {
+                    return None;
+                }
+                space.pixels = surface::FramePixels::new(physical, client_size(frame)?)?;
+            }
+        }
+        Some(space)
+    }
+
+    pub(super) fn virtualized(&self) -> bool {
+        !self.previous.is_null()
+    }
+}
+
+impl Drop for FrameSpace {
+    fn drop(&mut self) {
+        if self.virtualized() {
+            // SAFETY: restore the context returned on this same UI thread.
+            unsafe { SetThreadDpiAwarenessContext(self.previous) };
+        }
+    }
 }
 
 fn set(window: HWND, index: i32, value: isize) -> bool {
@@ -549,7 +598,11 @@ impl Popup {
             Health::Failed => false,
             Health::Ready => {
                 self.handoff.ready();
-                !self.relay.pump(self.frame, self.studio, capture) || capture.interact()
+                // A failed DPI conversion cancels the batch and restores the
+                // independent window through the normal placement failure path.
+                self.relay
+                    .pump(self.frame, self.studio, capture)
+                    .is_some_and(|sent| !sent || capture.interact())
             }
         }
     }
