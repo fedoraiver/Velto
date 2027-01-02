@@ -209,9 +209,15 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
     let mut manager = Manager::default();
     manager.mock_probe = Some(probe);
     manager.set_roots(roots[..2].to_vec());
-    manager.restore_launch_folders(&settings);
-    assert!(!manager.busy());
-    assert!(!manager.catalog.discovered);
+    let restore = |manager: &mut Manager, settings: &SettingsStore| {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        manager.restore_launch_folders(settings, vec![]);
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        manager.restore_launch_folders(settings);
+    };
+    restore(&mut manager, &settings);
+    finish(&mut manager);
+    assert!(manager.catalog.modules.is_empty());
 
     let cache = Cache::for_settings(&settings);
     for module in &mut discovery::discover(&roots, &cache).modules {
@@ -234,19 +240,36 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
             rows(),
             false,
             false,
+            None,
         )
         .unwrap();
     let version = page["paths_version"].as_str().unwrap();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        // Only an explicit search builds the first launch index. The desktop
+        // can include a custom root, but cannot publish it for headless use.
+        manager.start(None, Desktop, &settings).unwrap();
+        finish(&mut manager);
+        assert_eq!(manager.catalog.modules.len(), 3);
+        manager.start(None, Client("mcp"), &settings).unwrap();
+        finish(&mut manager);
+        assert_eq!(manager.catalog.modules.len(), 2);
+        let late = roots[0].0.join("Late.clap");
+        stub(&late);
+        restore(&mut manager, &settings);
+        assert!(!manager.busy());
+        assert_eq!(manager.catalog.modules.len(), 2);
+    }
     drop(settings);
 
     let mut settings = SettingsStore::open(config);
     let mut reopened = Manager::default();
     reopened.mock_probe = Some(probe);
-    reopened.restore_launch_folders(&settings);
+    restore(&mut reopened, &settings);
     assert!(!reopened.busy());
     assert!(reopened.catalog.error.is_none());
     reopened.set_roots(roots[..2].to_vec());
-    reopened.restore_launch_folders(&settings);
+    restore(&mut reopened, &settings);
     assert!(reopened.busy());
     finish(&mut reopened);
     assert!(reopened.catalog.discovered);
@@ -269,18 +292,20 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
     // Saving an unchanged list preserves the catalog. Clearing it revokes
     // previously selectable targets immediately, even without a refresh.
     let same = reopened
-        .set_paths(&mut settings, version, rows(), false, false)
+        .set_paths(&mut settings, version, rows(), false, false, None)
         .unwrap();
     assert_eq!(same["modules"].as_array().unwrap().len(), 2);
     let empty = reopened
-        .set_paths(&mut settings, version, vec![], false, false)
+        .set_paths(&mut settings, version, vec![], false, false, None)
         .unwrap();
     assert_eq!(empty["busy"], false);
     assert_eq!(empty["discovered"], false);
     assert_eq!(empty["modules"], json!([]));
-    reopened.restore_launch_folders(&settings);
+    restore(&mut reopened, &settings);
     finish(&mut reopened);
     assert!(reopened.catalog.modules.is_empty());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fs::remove_file(roots[0].0.join("Late.clap")).unwrap();
 
     reopened
         .set_paths(
@@ -289,6 +314,7 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
             vec![],
             true,
             true,
+            None,
         )
         .unwrap();
     finish(&mut reopened);

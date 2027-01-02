@@ -14,7 +14,7 @@ pub(super) const MAX_MODULES: usize = 8192;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
 const LINK_ERROR: &str = "Linked paths are not scanned";
 
-fn is_link(meta: &Metadata) -> bool {
+pub(super) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -29,7 +29,7 @@ fn unlinked_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     Ok((!is_link(&meta)).then_some(meta))
 }
 
-fn checked(path: &Path) -> io::Result<Metadata> {
+pub(super) fn checked(path: &Path) -> io::Result<Metadata> {
     unlinked_metadata(path)?.ok_or_else(|| io::Error::other(LINK_ERROR))
 }
 
@@ -62,7 +62,7 @@ pub(super) use super::macos::{Pin, open_binary};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) type Pin = File;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-fn package_binary(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn package_binary(path: &Path) -> io::Result<PathBuf> {
     if checked(path)?.is_file() {
         return Ok(path.to_owned());
     }
@@ -114,6 +114,8 @@ pub(super) fn lock_binary(path: &Path) -> io::Result<(PathBuf, File)> {
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 /// Validate and hash the same freshly opened handle. VST2 has an extra export check.
 pub(super) fn fingerprint_binary(path: &Path, file: &mut File) -> io::Result<String> {
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    index::tests::fingerprinted(path);
     use std::io::{Seek, SeekFrom};
     let mut dos = [0; 64];
     let mut pe = [0; 26];
@@ -157,7 +159,12 @@ fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {
         let mut bytes = Vec::new();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let input = macos::regular(&file)?;
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let input = index::files::read(&file)?;
+        #[cfg(not(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(windows, target_arch = "x86_64")
+        )))]
         let input = File::open(file)?;
         input.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_METADATA as usize {
@@ -280,12 +287,18 @@ fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     }
 }
 
-fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginModule> {
+pub(super) fn inspect(
+    path: &Path,
+    format: PluginFormat,
+    cache: Option<&Cache>,
+) -> Option<PluginModule> {
     let mut module = entry(path, format);
     match open_binary(path) {
         Ok((binary, _, fingerprint)) => {
             module.fingerprint = Some(fingerprint);
-            cache.apply(&mut module);
+            if let Some(cache) = cache {
+                cache.apply(&mut module);
+            }
             if format == PluginFormat::Vst3
                 && binary != path
                 && module.source == PluginSource::Cache
@@ -344,7 +357,19 @@ fn linked_entry(path: &Path, format: PluginFormat, is_root: bool) -> Option<Plug
     })
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
+    walk(roots, |path, format| inspect(path, format, Some(cache)))
+}
+
+pub(super) fn walk(
+    roots: &[Root],
+    mut candidate: impl FnMut(&Path, PluginFormat) -> Option<PluginModule>,
+) -> PluginCatalog {
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    index::tests::walked();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut parents = index::files::Pins::default();
     let mut result = PluginCatalog {
         discovered: true,
         ..Default::default()
@@ -364,17 +389,29 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
             break;
         }
         remaining -= 1;
-        let visit = || -> io::Result<_> {
+        let visit = (|| -> io::Result<_> {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            parents.parents(&path)?;
             let Some(meta) = unlinked_metadata(&path)? else {
                 return Ok(None);
             };
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let canonical = if is_root {
+                index::files::root(&path, &mut parents)?
+            } else {
+                if meta.is_dir() {
+                    parents.directory(&path)?;
+                }
+                path.clone()
+            };
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
             let canonical = path.canonicalize()?;
             if canonical.to_str().is_none() {
                 return Err(io::Error::other("Invalid Unicode path"));
             }
             Ok(Some((canonical, meta)))
-        };
-        let (path, meta) = match visit() {
+        })();
+        let (path, meta) = match visit {
             Ok(Some(v)) => v,
             Ok(None) => {
                 result.modules.extend(linked_entry(&path, format, is_root));
@@ -399,7 +436,7 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
             {
                 continue;
             }
-            let Some(module) = inspect(&path, format, cache) else {
+            let Some(module) = candidate(&path, format) else {
                 continue;
             };
             if module.classes.len() > class_budget {
