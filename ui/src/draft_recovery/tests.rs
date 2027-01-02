@@ -280,9 +280,14 @@ fn folded_recovery_retains_the_modal_layer_and_does_not_confirm_the_hidden_body(
         let folded = prompt(&ctx, &mut studio);
         assert!(find(&folded, RESTORE).is_none());
         let heading = find(&folded, "Recover an earlier workspace?").unwrap();
-        let fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+        let style = ctx.global_style();
+        let popup = egui::Frame::popup(&style);
+        let button = |name| ctx.read_response(layer.id.with(name)).unwrap().rect;
+        let row = button("modal-fold").union(button("modal-close"));
+        assert_eq!(rect(), popup.outer_rect(row));
         assert!(folded.shapes.iter().any(|s| matches!(&s.shape,
-            Shape::Rect(r) if r.fill == fill && r.rect.contains(heading)
+            Shape::Rect(r) if r.fill == style.visuals.widgets.open.weak_bg_fill
+                && r.rect == popup.fill_rect(row) && r.rect.contains(heading)
         )));
         assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(layer));
         for pressed in [true, false] {
@@ -292,10 +297,20 @@ fn folded_recovery_retains_the_modal_layer_and_does_not_confirm_the_hidden_body(
                     .is_none()
             );
         }
-        assert!(ctx.read_response(layer.id.with("modal-close")).is_some());
+        let delta = vec2(54., 21.);
+        let end = heading + delta;
+        for events in [
+            pointer(heading, true),
+            vec![Event::PointerMoved(end)],
+            pointer(end, false),
+        ] {
+            assert!(frame(&ctx, &mut studio, events).1.is_none());
+        }
+        assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(layer));
+        assert_eq!(rect(), popup.outer_rect(row).translate(delta));
         toggle(&mut studio);
         assert!(find(&prompt(&ctx, &mut studio), RESTORE).is_some());
-        assert!(rect().min.distance(expanded.min) <= 1.);
+        assert!(rect().min.distance(expanded.min + delta) <= 1.);
         assert_eq!(rect().size(), expanded.size());
         assert_eq!(
             click(&ctx, &mut studio, RESTORE).1.unwrap()["action"],

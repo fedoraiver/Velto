@@ -50,7 +50,7 @@ pub(crate) fn modal(ctx: &Context, id: Id) -> Modal {
 struct Fold {
     closed: bool,
     pass: u64,
-    height: f32,
+    body_height: f32,
 }
 
 /// Return false while the dialog body must not acquire input. The real modal
@@ -89,7 +89,8 @@ pub(crate) fn modal_title(ui: &mut Ui, title: &str) -> bool {
         ui.set_width(expanded);
     }
     let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), side));
-    super::paint_title_bar(ui, row, egui::Frame::popup(ui.style()), openness == 0.);
+    let frame = egui::Frame::popup(ui.style());
+    super::paint_title_bar(ui, row, frame, openness == 0.);
     let left = egui::Rect::from_min_size(row.min, egui::Vec2::splat(side));
     let right = egui::Rect::from_min_size(row.right_top() - egui::vec2(side, 0.), left.size());
     let rect = egui::Rect::from_min_max(left.right_top(), right.left_bottom());
@@ -113,11 +114,11 @@ pub(crate) fn modal_title(ui: &mut Ui, title: &str) -> bool {
     }
     if openness == 1. && !state.closed {
         if let Some(rect) = ui.ctx().memory(|m| m.area_rect(layer)) {
-            state.height =
-                (rect.height() - side - 2. * ui.style().spacing.window_margin.top as f32).max(0.);
+            state.body_height = (rect.height() - frame.outer_rect(row).height()).max(0.);
         }
     } else {
-        ui.set_min_height(side + state.height * openness);
+        // The cursor already includes the gap after the title. Collapse that gap with the body.
+        ui.expand_to_include_y(row.bottom() + state.body_height * openness);
     }
     ui.data_mut(|d| d.insert_temp(key, state));
     !state.closed && openness >= 1.

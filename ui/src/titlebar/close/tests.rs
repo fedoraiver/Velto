@@ -10,6 +10,49 @@ const PATH: &str = "Test.veltopack";
 const DISCARD_BOTH: &str = "Discard my draft and local Source edits";
 
 #[test]
+fn folded_chinese_close_prompt_ends_at_the_title_bar() {
+    let mut w = Window::open(true, false);
+    w.studio.settings.zh = true;
+    w.ctx.global_style_mut(|s| s.animation_time = 0.);
+    w.frame(false, vec![]);
+    w.frame(false, vec![]);
+    let layer = w.ctx.memory(|m| m.top_modal_layer()).unwrap();
+    let fold = w.ctx.read_response(layer.id.with("modal-fold")).unwrap();
+    w.click_at(fold.rect.center());
+    let out = w.frame(false, vec![]);
+    let title = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == tr(true, "Close project?") => Some(t.pos),
+            _ => None,
+        })
+        .unwrap();
+    let style = w.ctx.global_style();
+    let bar = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Rect(r)
+                if r.fill == style.visuals.widgets.open.weak_bg_fill && r.rect.contains(title) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let area = w.ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+    assert_eq!(area, bar.expand(egui::Frame::popup(&style).stroke.width));
+    assert!(pending(&w.ctx));
+
+    // A click just below the title belongs to the backdrop and cancels the prompt.
+    w.click_at(bar.center_bottom() + vec2(0., 8.));
+    assert!(!pending(&w.ctx));
+    assert!(w.requests.is_empty());
+    assert_eq!(w.studio.collection.package["dirty"], true);
+}
+
+#[test]
 fn chinese_close_feedback_does_not_flash_or_move_actions_on_fast_replies() {
     let mut w = Window::open(true, false);
     w.studio.settings.zh = true;
@@ -182,6 +225,10 @@ impl Window {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("Missing close prompt button {label}"));
+        self.click_at(pos);
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
         for pressed in [true, false] {
             let events = vec![
                 egui::Event::PointerMoved(pos),
