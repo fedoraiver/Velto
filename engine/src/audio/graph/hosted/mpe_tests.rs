@@ -1,4 +1,4 @@
-//! Inspect only the compiled timelines, the event list and delay metadata.
+//! Exercise hosted MIDI scheduling in memory without a worker or device.
 use super::*;
 use crate::audio::controls::Compiler;
 
@@ -275,4 +275,216 @@ fn mpe_graph_pedal_tail_resets_once_and_live_notes_stay_plain() {
     assert_eq!(later.len(), 1);
     assert_eq!(later[0].slot as usize, MAX_VOICES);
     assert_eq!(later[0].kind, Event::OFF);
+}
+
+const SECOND: usize = RATE as usize;
+const RELEASE: usize = 2 * SECOND;
+const ECHO: usize = SECOND / 50;
+
+struct SimulatedInstrument {
+    graph: Graph,
+    slot: usize,
+    audio_frame: usize,
+    events: Vec<(usize, u8, i32)>,
+    held: Option<i32>,
+    release: usize,
+    delay: [f32; ECHO],
+}
+
+impl SimulatedInstrument {
+    fn new() -> Self {
+        use crate::audio::graph::NoteTarget;
+        use crate::model::plugins::InstrumentPart;
+        use std::collections::HashMap;
+
+        let p = crate::format::parse(
+            r#"velto 1
+title "Release and feedback"
+tempo 60
+meter 4/4
+bars 2
+pattern p 2
+  note 1:1 C4 3
+  note 2:3 D4 1
+end
+track keys "Keys"
+  clip a 1:1 p
+  insert synth 0
+end
+track peer "Peer"
+end
+finish"#,
+        )
+        .unwrap();
+        let mut graph = Graph::compile(
+            &p,
+            &Status {
+                playing: true,
+                ..Default::default()
+            },
+            RATE,
+            0,
+            0,
+            p.frame_at(p.beats(), RATE),
+            p.routing().unwrap(),
+            vec![],
+            None,
+            false,
+        )
+        .unwrap();
+        // Stand in for attachment of a shared instrument. The production
+        // return gate can silence one part while its processor keeps running.
+        let slot = graph.output_slot(0).unwrap();
+        let owners = HashMap::from([("shared", slot)]);
+        for (i, track) in p.tracks.iter().enumerate() {
+            let strip = graph.output_slot(i).unwrap();
+            let part = InstrumentPart {
+                id: format!("part_{i}"),
+                instance: "shared".into(),
+                track: track.id.clone(),
+                name: track.id.clone(),
+                midi_channel: i as u8 + 1,
+                output: i as u32 + 1,
+                mixer_insert: None,
+            };
+            graph.nodes.channels[strip].note_target =
+                NoteTarget::resolve(strip, Some(&part), &owners);
+        }
+        let mut midi = Midi::new();
+        midi.attach(true, 0);
+        let owner = &mut graph.nodes.channels[slot];
+        owner.host_midi = Some(Box::new(midi));
+        owner.buffered = true;
+        Self {
+            graph,
+            slot,
+            audio_frame: 0,
+            events: vec![],
+            held: None,
+            release: 0,
+            delay: [0.; ECHO],
+        }
+    }
+
+    // Capture the dry envelope on the left and its feedback delay on the
+    // right. Only the graph's outgoing events can start or release a voice.
+    fn render(&mut self, mut start: Option<u64>, frames: usize) -> Vec<Stereo> {
+        let mut out = vec![[0.; 2]; frames];
+        // Keep the three-second release boundary inside a fragment.
+        for block in out.chunks_mut(127) {
+            let n = block.len();
+            self.graph.begin_block(n, RATE);
+            self.graph.render(start, RATE, block, None);
+            let midi = self.graph.nodes.channels[self.slot]
+                .host_midi
+                .as_mut()
+                .unwrap();
+            let mut events = midi.notes(true, n).unwrap().iter().peekable();
+            for (offset, sample) in block.iter_mut().enumerate() {
+                let at = self.audio_frame + offset;
+                while let Some(e) = events.next_if(|e| usize::from(e.offset) == offset) {
+                    self.events.push((at, e.kind, e.id));
+                    match e.kind {
+                        Event::ON => {
+                            assert_eq!(self.held.replace(e.id), None, "stacked attack at {at}")
+                        }
+                        Event::OFF => {
+                            assert_eq!(self.held.take(), Some(e.id));
+                            self.release = RELEASE;
+                        }
+                        _ => panic!("Unexpected expression at {at}"),
+                    }
+                }
+                let dry = if self.held.is_some() {
+                    1.
+                } else {
+                    let level = self.release as f32 / (RELEASE + 1) as f32;
+                    self.release = self.release.saturating_sub(1);
+                    level
+                };
+                let tap = &mut self.delay[at % ECHO];
+                let wet = dry + 0.5 * *tap;
+                *tap = if wet < 1e-6 { 0. } else { wet };
+                *sample = [dry, *tap];
+            }
+            assert!(events.next().is_none());
+            midi.silence_parts(block, &mut []);
+            self.audio_frame += n;
+            start = start.map(|frame| frame + n as u64);
+        }
+        out
+    }
+
+    fn pause_after_one_second(&mut self) {
+        self.render(Some(0), SECOND);
+        assert_eq!(self.graph.pause(SECOND as u64), 2 * SECOND);
+    }
+
+    fn resume_until_next_attack(&mut self) {
+        self.graph.resume();
+        let at = self.audio_frame + 5 * SECOND;
+        let out = self.render(Some(SECOND as u64), 5 * SECOND + 64);
+        assert!(out[..5 * SECOND].iter().all(|s| *s == [0.; 2]));
+        assert_eq!(out[5 * SECOND], [1.; 2]);
+        assert_eq!(self.events.len(), 3);
+        let (frame, kind, id) = self.events[2];
+        assert_eq!((frame, kind), (at, Event::ON));
+        assert_ne!(id, self.events[0].2);
+    }
+}
+
+#[test]
+fn hosted_three_second_note_keeps_real_release_and_feedback_across_pause_resume_and_stop() {
+    let end = 5 * SECOND + SECOND / 2;
+    let mut continuous = SimulatedInstrument::new();
+    let reference = continuous.render(Some(0), end);
+    let compare = |start: usize, actual: &[Stereo]| {
+        assert_eq!(start + actual.len(), end);
+        for (i, sample) in actual.iter().enumerate() {
+            assert_eq!(sample, &reference[start + i], "audio frame {}", start + i);
+        }
+    };
+
+    let mut paused = SimulatedInstrument::new();
+    paused.pause_after_one_second();
+    let tail = paused.render(None, end - SECOND);
+    let id = paused.events[0].2;
+    assert_eq!(
+        paused.events,
+        [(0, Event::ON, id), (3 * SECOND, Event::OFF, id)]
+    );
+    compare(SECOND, &tail);
+    assert_eq!(tail[2 * SECOND - 1][0], 1.);
+    assert!(tail[2 * SECOND][0] < 1.);
+    assert!(tail[4 * SECOND - 1][0] > 0.);
+    assert_eq!(tail[4 * SECOND][0], 0.);
+    let echo = tail[4 * SECOND][1];
+    assert!(echo > 0.);
+    assert_eq!(tail[4 * SECOND + ECHO][1], echo * 0.5);
+    assert_eq!(tail.last(), Some(&[0.; 2]));
+    paused.resume_until_next_attack();
+
+    let mut early = SimulatedInstrument::new();
+    early.pause_after_one_second();
+    early.render(None, SECOND / 2);
+    early.graph.resume();
+    let resumed = early.render(Some(SECOND as u64), 4 * SECOND);
+    assert_eq!(early.events, continuous.events);
+    compare(SECOND + SECOND / 2, &resumed);
+
+    // Stop during sustain, release and feedback alone. Leave the simulated
+    // processor untouched so only the production path can mute its return.
+    for wait in [SECOND / 2, 2 * SECOND + SECOND / 2, 4 * SECOND] {
+        let mut stopped = SimulatedInstrument::new();
+        stopped.pause_after_one_second();
+        stopped.render(None, wait);
+        stopped.graph.stop_sounds(Some(0), SECOND as u64, RATE);
+        let muted = stopped.render(None, 2 * ECHO);
+        assert_eq!(stopped.release > 0, wait < 4 * SECOND);
+        assert!(stopped.delay[0] > 0.);
+        assert!(muted.iter().all(|s| *s == [0.; 2]));
+        let off = (SECOND + wait).min(3 * SECOND);
+        assert_eq!(stopped.events[1], (off, Event::OFF, stopped.events[0].2));
+        stopped.resume_until_next_attack();
+    }
 }
