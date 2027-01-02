@@ -16,6 +16,13 @@ The [session](../../engine/src/session.rs) and [transactions](../../engine/src/t
 
 ## Verification and limits
 
-Static review traced both rejection paths. The [session regressions](../../engine/src/session/plugin_history/tests.rs) cover an unloaded VST3, preview, state drift, sidechains, shared snapshots, undo, redo and reopening. The [draft regression](../../engine/src/session/managed/last_client_tests.rs) checks undo after reopening a retained draft. [Text tests](../../engine/src/edit.rs) and the [network test](../../engine/src/edit/network/tests.rs) compare complete documents. Compilation, execution of these tests and a repeat of both native failures after the fix remain pending.
+All eight engine checks for track deletion passed on macOS at `7174a281`. The [session regressions](../../engine/src/session/plugin_history/tests.rs) cover an unloaded VST3, preview, state drift, sidechains, shared snapshots, undo, redo and reopening. The [draft regression](../../engine/src/session/managed/last_client_tests.rs) checks undo after reopening a retained draft. [Text tests](../../engine/src/edit.rs) and the [network test](../../engine/src/edit/network/tests.rs) compare complete documents.
+
+At `bd04a3b6`, both platforms passed the same sequence. The track was deleted with its device still in place, then restored with one undo and deleted again with redo. Each step was saved separately. Reopening copies of the three `.veltopack` files without any other workspace files showed 0, 1 and 0 devices respectively.
+
+- **Windows.** Loading Analog Lab V in a project copy with the older VST3 bridge reproduced the bus configuration rejection. The first save added a project ID. Repeating the comparison with a stable ID confirmed that one undo restored the exact source from before deletion.
+- **macOS.** An earlier attempt to start the host had been denied permission. The MCP check placed Splice INSTRUMENT using its static identity and left it unloaded.
+
+These checks verify project edits and persistence. Successful native loading and audio processing remain unverified.
 
 Related cases cover [quoted slashes in deleted tracks](1e965ab9-0fe6-40fb-aead-7fa92a31e0e0-track-deletion-quoted-slashes.md) and [network declarations inside a VCA](dbf5354b-1d28-48cf-beaa-77d2b5c625ff-vca-network-marker.md).
