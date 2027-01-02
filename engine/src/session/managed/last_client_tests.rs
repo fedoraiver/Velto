@@ -160,6 +160,52 @@ mod catalog {
     }
 
     #[test]
+    fn plugin_exit_waits_for_the_other_client_after_discovery_finishes() {
+        let (dir, mut s) = managed();
+        let pipe = desktop(&mut s);
+        bind(&mut s, 2, None);
+        discover(&mut s, &dir);
+        assert_eq!(probe(&mut s)["other_clients"], true);
+        close(&mut s, pipe);
+        assert!(!s.managed_exit());
+        finish(&mut s);
+        assert!(!s.managed_exit());
+        s.disconnect(2);
+        assert!(s.managed_exit());
+    }
+
+    #[test]
+    fn plugin_exit_discovery_does_not_mask_a_recording() {
+        let (dir, mut s) = managed();
+        let _pipe = desktop(&mut s);
+        let _fake = midi_pair(&mut s, true);
+        let project = s.project().unwrap().id.clone();
+        let take = gui(
+            &mut s,
+            json!({"op":"midi_recording","action":"start","project_id":project,"revision":null,
+                "input_port":IN,"beat":0,"time_us":100,"targets":[{"track":"keys","clip_uid":"keys:first"}]}),
+        );
+        discover(&mut s, &dir);
+        for done in [false, true] {
+            if done {
+                finish(&mut s);
+            }
+            let result = probe(&mut s);
+            assert_eq!(result["blocker_kind"], "work");
+            assert_eq!(
+                result["blocker"],
+                "Finish or cancel the MIDI recording first."
+            );
+            assert!(s.recording_active());
+        }
+        gui(
+            &mut s,
+            json!({"op":"midi_recording","action":"cancel","take_id":take["take_id"]}),
+        );
+        assert!(probe(&mut s)["blocker"].is_null());
+    }
+
+    #[test]
     fn plugin_exit_rechecks_after_a_failed_scan_without_another_request() {
         let (dir, mut s) = managed();
         let pipe = desktop(&mut s);
@@ -518,7 +564,7 @@ fn deleting_track_with_an_offline_insert_keeps_undo_after_reopening_the_draft() 
 #[test]
 fn an_unretained_independent_edit_survives_its_last_socket() {
     // Without a persistent project ID the independent workspace has no journal.
-    let (_dir, mut s) = package(files::EMPTY, Some("temporary"));
+    let (dir, mut s) = package(files::EMPTY, Some("temporary"));
     let pipe = desktop(&mut s);
     let reader = bind(&mut s, 2, None);
     gui(
@@ -533,8 +579,15 @@ fn an_unretained_independent_edit_survives_its_last_socket() {
     assert!(edited["status"]["undo_id"].is_u64());
     assert_eq!(edited["draft"]["workspace"], "independent");
     assert!(!s.package_dirty);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    catalog::discover(&mut s, &dir);
     close(&mut s, pipe);
     s.disconnect(2);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        assert!(!s.managed_exit());
+        catalog::finish(&mut s);
+    }
     assert!(s.unshelved());
     assert!(!s.managed_exit());
 
