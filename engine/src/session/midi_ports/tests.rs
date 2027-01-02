@@ -9,9 +9,11 @@ use crate::{api::Command, audio::Audio};
 use backend::SendMidi;
 use std::{cell::RefCell, rc::Rc};
 
-const IN: &str = "midi:in:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in crate::session) const IN: &str =
+    "midi:in:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "midi:in:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const OUT: &str = "midi:out:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+pub(in crate::session) const OUT: &str =
+    "midi:out:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const SECOND: &str = "midi:out:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const BLOCKED: &str = "midi:out:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
@@ -25,7 +27,7 @@ struct Driver {
 }
 
 #[derive(Clone, Default)]
-struct Fake(Rc<RefCell<Driver>>);
+pub(in crate::session) struct Fake(Rc<RefCell<Driver>>);
 
 struct Cable(Fake, String);
 
@@ -68,7 +70,26 @@ impl Backend for Fake {
 }
 
 impl Fake {
-    fn emit(&self, id: &str, bytes: &[u8]) {
+    pub(in crate::session) fn install(s: &mut Session, ids: &[&str]) -> Self {
+        let fake = Self::default();
+        for &id in ids {
+            fake.0.borrow_mut().ports.push(MidiPort {
+                id: id.into(),
+                direction: if id.starts_with("midi:in:") {
+                    Direction::Input
+                } else {
+                    Direction::Output
+                },
+                name: "Virtual cable".into(),
+                connected: false,
+                targets: vec![],
+            });
+        }
+        s.ports.backend = Box::new(fake.clone());
+        fake
+    }
+
+    pub(in crate::session) fn emit(&self, id: &str, bytes: &[u8]) {
         self.0
             .borrow_mut()
             .sinks
@@ -77,7 +98,7 @@ impl Fake {
             .receive(1234, bytes);
     }
 
-    fn take(&self, id: &str) -> Vec<Vec<u8>> {
+    pub(in crate::session) fn take(&self, id: &str) -> Vec<Vec<u8>> {
         std::mem::take(self.0.borrow_mut().sent.get_mut(id).unwrap())
     }
 }
@@ -87,21 +108,7 @@ fn fixture() -> (tempfile::TempDir, Session, Fake) {
     let path = dir.path().join("copy.velto");
     std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(path, dir.path().join("settings.json"));
-    let fake = Fake::default();
-    for id in [IN, OTHER, OUT, SECOND, BLOCKED] {
-        fake.0.borrow_mut().ports.push(MidiPort {
-            id: id.into(),
-            direction: if id.starts_with("midi:in:") {
-                Direction::Input
-            } else {
-                Direction::Output
-            },
-            name: "Virtual cable".into(),
-            connected: false,
-            targets: vec![],
-        });
-    }
-    s.ports.backend = Box::new(fake.clone());
+    let fake = Fake::install(&mut s, &[IN, OTHER, OUT, SECOND, BLOCKED]);
     (dir, s, fake)
 }
 
@@ -182,11 +189,14 @@ fn connect(s: &mut Session, id: &str, targets: &[&str]) {
 }
 
 #[test]
-fn idle_midi_connections_block_engine_exit_but_not_draft_discard() {
+fn idle_midi_connections_block_sleep_and_headless_idle_but_not_last_client_or_discard() {
     let (_dir, mut s, _fake) = fixture();
     allow(&mut s);
     connect(&mut s, IN, &[]);
     assert!(s.managed_work_busy().unwrap().contains("MIDI ports"));
+    assert!(s.managed_idle_blocked());
+    assert!(s.set_realtime_mode("sleeping").is_err());
+    assert_eq!(s.last_client_blocker(), None);
     assert_eq!(s.draft_discard_blocker(), None);
     assert!(s.ports.has_connections());
     s.pending_midi.reserve(1).unwrap();

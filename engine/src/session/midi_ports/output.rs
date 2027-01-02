@@ -96,6 +96,15 @@ impl Output {
         }
     }
 
+    // The receiver can still be sounding after key-up while sustain is down.
+    // Other latched controller values can remain in the ownership table forever.
+    pub(super) fn has_notes(&self) -> bool {
+        self.held.iter().any(|hold| {
+            let Address(status, key) = hold.address;
+            hold.address.note() || (status >> 4 == 11 && key == 64 && hold.value >= 64)
+        })
+    }
+
     pub fn repeated(&self, connection: u64, input: &MidiInput) -> Option<MidiInput> {
         self.held
             .iter()

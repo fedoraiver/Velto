@@ -5,7 +5,10 @@ use crate::{
     model::keyboard::editor::DesktopReply,
     package_workspace::Workspace,
     project_lock::ProjectLock,
-    session::{Session, files},
+    session::{
+        Session, files,
+        midi_ports::tests::{Fake, IN, OUT},
+    },
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::mpsc::SyncSender};
@@ -78,6 +81,151 @@ fn close(s: &mut Session, pipe: Pipe) {
     drop(pipe);
     s.poll_editor_bindings();
     assert!(!s.managed_desktop_open());
+}
+
+fn midi_pair(s: &mut Session, shared: bool) -> Fake {
+    let fake = Fake::install(s, &[IN, OUT]);
+    // A startup grant keeps the simulated pair alive past desktop revocation.
+    if shared {
+        s.allow_midi_ports(vec![IN.into(), OUT.into()]).unwrap();
+    }
+    gui(s, json!({"op":"connect_midi_port","port":OUT}));
+    gui(
+        s,
+        json!({"op":"connect_midi_port","port":IN,"targets":[OUT]}),
+    );
+    fake
+}
+
+fn probe(s: &mut Session) -> Value {
+    gui(s, json!({"op":"check_plugin_exit","revision":null}))
+}
+
+#[test]
+fn idle_midi_probe_and_cancellation_preserve_the_route_and_reconnect_preference() {
+    let (_dir, mut s) = managed();
+    let path = s.output_base().to_owned();
+    let original = fs::read(&path).unwrap();
+    let pipe = desktop(&mut s);
+    let rev = s.doc.revision;
+    let fake = midi_pair(&mut s, false);
+    let remembered = gui(
+        &mut s,
+        json!({"op":"remember_midi_input","port":IN,"targets":[OUT],"reconnect":true}),
+    );
+    let stream = s.ports.input_stream(IN, true).unwrap();
+    // Stay open is local to the desktop. A second probe must see the same session.
+    for _ in 0..2 {
+        assert_eq!(
+            probe(&mut s),
+            json!({"revision":rev,"other_clients":false,"blocker":null,"blocker_kind":null})
+        );
+        assert!(!s.managed_exit());
+        assert_eq!(s.ports.input_stream(IN, true).unwrap(), stream);
+        assert!(s.ports.output_ready(OUT, true).is_ok());
+        assert!(fake.take(OUT).is_empty());
+    }
+    close(&mut s, pipe);
+    assert!(!s.ports.has_connections(), "Private desktop grant ended");
+    assert!(s.managed_exit());
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    drop(s);
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let mut reopened = open(&path, Some("reopened"));
+    let _pipe = desktop(&mut reopened);
+    Fake::install(&mut reopened, &[IN, OUT]);
+    let status = gui(&mut reopened, json!({"op":"connect_midi_port","port":OUT}));
+    assert_eq!(status["remembered"], remembered["remembered"]);
+    let restored = gui(
+        &mut reopened,
+        json!({"op":"connect_midi_port","port":IN,"targets":[OUT],"automatic":true}),
+    );
+    assert_eq!(restored["ports"][0]["targets"], json!([OUT]));
+    assert_eq!(restored["ports"][0]["connected"], true);
+}
+
+#[test]
+fn session_midi_waits_for_the_last_client_and_the_current_desktop_exit_receipt() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let (_dir, mut s) = managed();
+    let pipe = desktop(&mut s);
+    let _fake = midi_pair(&mut s, true);
+    let stream = s.ports.input_stream(IN, true).unwrap();
+    let closed = Arc::new(AtomicBool::new(false));
+    s.track_desktop_exit(Arc::clone(&closed));
+    bind(&mut s, 2, None);
+    let result = probe(&mut s);
+    assert_eq!(result["other_clients"], true);
+    assert_eq!(result["blocker"], Value::Null);
+    assert_eq!(result["blocker_kind"], Value::Null);
+    close(&mut s, pipe);
+    assert!(!s.managed_exit());
+    s.disconnect(2);
+    assert!(!s.managed_exit());
+    assert_eq!(s.ports.input_stream(IN, true).unwrap(), stream);
+    assert!(s.ports.output_ready(OUT, true).is_ok());
+    bind(&mut s, 3, None);
+    closed.store(true, std::sync::atomic::Ordering::Release);
+    assert!(!s.managed_exit());
+    assert_eq!(s.ports.input_stream(IN, true).unwrap(), stream);
+    s.disconnect(3);
+    assert!(s.managed_exit());
+    assert!(!s.ports.has_connections());
+    assert_eq!(s.realtime_status()["owns_devices"], false);
+}
+
+#[test]
+fn midi_work_blocks_the_probe_and_is_rechecked_without_a_plugin_host() {
+    let (_dir, mut s) = managed();
+    let pipe = desktop(&mut s);
+    let fake = midi_pair(&mut s, true);
+    let project = s.project().unwrap().id.clone();
+    let take = gui(
+        &mut s,
+        json!({"op":"midi_recording","action":"start","project_id":project,"revision":null,
+            "input_port":IN,"beat":0,"time_us":100,"targets":[{"track":"keys","clip_uid":"keys:first"}]}),
+    );
+    let result = probe(&mut s);
+    assert_eq!(result["blocker_kind"], "work");
+    assert_eq!(
+        result["blocker"],
+        "Finish or cancel the MIDI recording first."
+    );
+    assert!(s.recording_active());
+    gui(
+        &mut s,
+        json!({"op":"midi_recording","action":"cancel","take_id":take["take_id"]}),
+    );
+    s.pending_midi.reserve(1).unwrap();
+    assert_eq!(probe(&mut s)["blocker_kind"], "work");
+    s.pending_midi.unreserve();
+    assert!(probe(&mut s)["blocker"].is_null());
+
+    // A physical input can play an external output without owning an audio voice.
+    fake.emit(IN, &[0x90, 60, 90]);
+    assert_eq!(probe(&mut s)["blocker_kind"], "work");
+    assert!(
+        fake.take(OUT).is_empty(),
+        "A probe must not drain the queue"
+    );
+    close(&mut s, pipe);
+    assert!(!s.managed_exit());
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x90, 60, 90]]);
+    assert!(!s.managed_exit());
+    fake.emit(IN, &[0xb0, 64, 127]);
+    fake.emit(IN, &[0x80, 60, 0]);
+    s.poll_midi_ports();
+    assert!(!s.managed_exit(), "Sustain is still down");
+    fake.emit(IN, &[0xb0, 64, 0]);
+    fake.emit(IN, &[0xb0, 1, 12]);
+    s.poll_midi_ports();
+    assert!(s.managed_exit(), "A latched controller is not a live note");
+    assert!(!s.ports.has_connections());
+    assert!(s.audio.is_none());
 }
 
 #[test]
@@ -300,6 +448,7 @@ mod hosts {
     #[test]
     fn plugin_exit_probe_is_desktop_only_and_never_commits_or_stops() {
         let (_dir, mut s, pipe) = hosted();
+        let _fake = midi_pair(&mut s, true);
         let rev = s.doc.revision;
         let request = json!({"op":"check_plugin_exit","revision":rev});
         assert_ne!(s.socket_reply(8, "gui", None, request.clone())["ok"], true);
@@ -316,9 +465,13 @@ mod hosts {
         let result = gui(&mut s, request.clone());
         assert_eq!(
             result,
-            json!({"revision":rev,"other_clients":false,"blocker":null})
+            json!({"revision":rev,"other_clients":false,"blocker":null,"blocker_kind":null})
         );
         assert!(s.hosts.contains("fx", 7));
+        assert!(s.ports.has_connections());
+        fs::write(&s.path, "external edit").unwrap();
+        assert_eq!(probe(&mut s)["blocker_kind"], "verification");
+        fs::write(&s.path, &s.doc.source).unwrap();
         // A native edit after a clean probe must still block actual release.
         for action in ["open", "silent_controller", "close"] {
             s.hosts.silent_input(0, action);
@@ -327,8 +480,10 @@ mod hosts {
         let result = gui(&mut s, request.clone());
         assert_eq!(result["other_clients"], true);
         assert!(result["blocker"].is_null());
+        assert!(result["blocker_kind"].is_null());
         s.disconnect(2);
         let result = gui(&mut s, request);
+        assert_eq!(result["blocker_kind"], "plugin_state");
         assert!(
             result["blocker"].as_str().is_some_and(|s| s.contains("fx")),
             "{result}"
@@ -336,6 +491,7 @@ mod hosts {
         close(&mut s, pipe);
         assert!(!s.managed_exit());
         assert!(s.hosts.contains("fx", 7));
+        assert!(s.ports.has_connections());
         assert_eq!(s.doc.revision, rev);
         assert!(s.undo.is_empty() && s.redo.is_empty());
     }
@@ -356,6 +512,7 @@ mod hosts {
     #[test]
     fn clean_host_waits_for_the_last_reader_and_pending_work_then_releases() {
         let (_dir, mut s, pipe) = hosted();
+        let _fake = midi_pair(&mut s, true);
         let revision = s.doc.revision;
         bind(&mut s, 2, None);
         close(&mut s, pipe);
@@ -365,8 +522,10 @@ mod hosts {
         s.disconnect(2);
         assert!(!s.managed_exit());
         assert!(s.hosts.contains("fx", 7));
+        assert!(s.ports.has_connections());
         s.pending_midi.unreserve();
         expect_release(&mut s);
+        assert!(!s.ports.has_connections());
         assert_eq!(s.doc.revision, revision);
         assert!(s.undo.is_empty() && s.redo.is_empty());
     }

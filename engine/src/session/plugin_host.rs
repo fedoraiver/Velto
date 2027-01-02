@@ -325,39 +325,43 @@ impl Session {
         }
         self.check(revision)?;
         let other_clients = self.participants.len() != 0;
-        let blocker = if other_clients {
+        let (blocker_kind, blocker) = if other_clients {
             None
-        } else if let Some(reason) = self.ara.blocker() {
-            Some(reason.to_owned())
+        } else {
+            self.probe_last_client().err()
+        }
+        .unzip();
+        Ok(serde_json::json!({
+            "revision":revision, "other_clients":other_clients,
+            "blocker":blocker, "blocker_kind":blocker_kind
+        }))
+    }
+
+    fn probe_last_client(&mut self) -> Outcome<()> {
+        if let Some(reason) = self.last_client_blocker() {
+            return Err(("work", reason.into()));
         } else if !self.hosts.needs_idle_check() {
-            None
-        } else if self
+            return Ok(());
+        }
+        if self
             .check_native_desktop(&Command::ListPluginHosts {})
             .is_err()
         {
-            Some("Plugin access is required to verify the running instances.".to_owned())
-        } else {
-            self.probe_last_client().err()
-        };
-        Ok(serde_json::json!({"revision":revision,"other_clients":other_clients,"blocker":blocker}))
-    }
-
-    fn probe_last_client(&mut self) -> Result<(), String> {
-        if let Some(reason) = self.last_client_blocker() {
-            return Err(reason.into());
+            return Err((
+                "verification",
+                "Plugin access is required to verify the running instances.".into(),
+            ));
         }
-        self.verify_exit_source()?;
+        self.verify_exit_source().map_err(|e| ("verification", e))?;
         let project = self
             .doc
             .project
             .as_ref()
-            .ok_or("Plugin project unavailable.")?;
-        self.hosts.verify_idle_references(
-            project,
-            &self.plugins.index,
-            &Store::beside(&self.path),
-        )?;
-        self.hosts.check_idle()
+            .ok_or_else(|| ("verification", "Plugin project unavailable.".into()))?;
+        self.hosts
+            .verify_idle_references(project, &self.plugins.index, &Store::beside(&self.path))
+            .and_then(|()| self.hosts.check_idle())
+            .map_err(|e| ("plugin_state", e))
     }
 
     fn verify_exit_source(&self) -> Result<(), String> {
@@ -380,7 +384,8 @@ impl Session {
         if self.ara.blocker().is_some()
             || self.hosts.idle_release_busy()
             || self.editor_request_pending()
-            || self.realtime_active()
+            || self.realtime_processing()
+            || self.ports.has_pending_input()
             || self.audio.as_mut().is_some_and(|audio| audio.draining())
         {
             return false;

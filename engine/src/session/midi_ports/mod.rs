@@ -6,7 +6,7 @@ mod events;
 pub(super) use events::raw_message;
 mod output;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{Outcome, Session, Value, invalid, json};
 use crate::model::{
@@ -167,6 +167,14 @@ impl Default for Ports {
 impl Ports {
     pub(super) fn has_connections(&self) -> bool {
         !self.inputs.is_empty() || !self.outputs.is_empty()
+    }
+
+    pub(super) fn has_pending_input(&self) -> bool {
+        self.inputs.values().any(|i| i.stream.pending() != 0)
+    }
+
+    pub(super) fn has_output_notes(&self) -> bool {
+        self.outputs.values().any(Output::has_notes)
     }
 
     pub(super) fn input_stream(&self, id: &str, desktop: bool) -> Outcome<(u64, u64)> {
@@ -430,6 +438,24 @@ impl Session {
         }
         self.ports.history.events.clear();
         self.ports.error.clone_from(&self.ports.shared_error);
+    }
+
+    /// Final managed exit only. A callback can enqueue more input while the
+    /// control thread verifies the checkout or waits for a host to retire.
+    pub(super) fn release_idle_midi_ports(&mut self) -> bool {
+        if self.ports.has_pending_input() || self.ports.has_output_notes() {
+            return false;
+        }
+        // Stop producers and release their routes while outputs and the
+        // realtime lease still exist. No preference or project edit is needed.
+        self.ports.scan = None;
+        while let Some(id) = self.ports.inputs.keys().next().cloned() {
+            self.close_input(&id);
+        }
+        self.ports.console = None;
+        self.ports.outputs.clear();
+        self.release_idle_realtime();
+        true
     }
 
     pub(super) fn refresh_midi_ports(&mut self) {

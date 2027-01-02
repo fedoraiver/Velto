@@ -448,7 +448,7 @@ impl Session {
             return false;
         }
         // The watcher may not yet have reported a change to the checkout.
-        self.verify_source().is_ok() && self.release_idle_hosts()
+        self.verify_source().is_ok() && self.release_idle_hosts() && self.release_idle_midi_ports()
     }
 
     pub(super) fn realtime_view(&self) -> Value {

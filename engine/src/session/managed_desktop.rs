@@ -83,9 +83,12 @@ impl Session {
         } else if self.has_timed_midi()
             || self.pending_midi.has_notes()
             || self.audio.as_ref().is_some_and(|a| a.live.has_notes())
+            || (check == Check::LastClient && self.ports.has_output_notes())
         {
             "Wait for scheduled MIDI notes or release live notes first."
-        } else if check != Check::Discard && self.ports.has_connections() {
+        } else if check == Check::LastClient && self.ports.has_pending_input() {
+            "Wait for pending MIDI input to be processed."
+        } else if matches!(check, Check::Exit | Check::Idle) && self.ports.has_connections() {
             "Disconnect active MIDI ports first."
         } else {
             return None;

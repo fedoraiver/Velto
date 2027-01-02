@@ -245,12 +245,17 @@ impl Session {
     }
 
     pub(super) fn realtime_active(&self) -> bool {
+        self.ports.has_connections() || self.realtime_processing()
+    }
+
+    // Idle MIDI ports still own the device lease. Only final managed shutdown
+    // can release them after the remaining realtime work has finished.
+    pub(super) fn realtime_processing(&self) -> bool {
         self.state.playing
             || self.export.realtime_pending()
             || self.separation.playing()
             || self.capture.is_some()
             || self.recording_active()
-            || self.ports.has_connections()
             || self.audio.as_ref().is_some_and(|a| a.live.has_notes())
     }
 
