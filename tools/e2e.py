@@ -232,6 +232,13 @@ def verify(package, server, args, bridge, options):
     assert cli("source") == now
     assert cli("pause") == mcp("pause")
     assert cli("status")["status"]["beat"] == 2.5
+    for params in ({}, {"track": "keys"}):
+        silenced = cli("stop_sounds", **params)
+        assert silenced == mcp("stop_sounds", **params) == mcp("velto.stop_sounds", **params)
+        assert silenced["revision"] == now["revision"] and silenced["status"]["beat"] == 2.5
+    for params in ({"track": "missing"}, {"track": None}, {"revision": now["revision"]}):
+        assert cli("stop_sounds", success=False, **params) == mcp("stop_sounds", success=False, **params)
+    assert cli("source") == now
     assert mcp("stop") == cli("stop")
     assert cli("status")["status"]["beat"] == 0
     # Exercise play through both transports without starting a physical device.

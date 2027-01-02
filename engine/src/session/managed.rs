@@ -613,6 +613,7 @@ impl Session {
                             | "reset_levels"
                             | "pause"
                             | "stop"
+                            | "stop_sounds"
                     )
                 )
             });
@@ -1085,6 +1086,47 @@ mod tests {
         let fresh = request(&mut s, 2, bind);
         assert_ne!(fresh["result"]["actor_id"], actor);
         assert_eq!(fresh["result"]["role"], "viewer");
+    }
+
+    #[test]
+    fn stop_sounds_is_discoverable_but_requires_global_transport_on_each_call() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let catalog = mcp(&mut s, 2, json!({"op":"describe"}));
+        assert!(
+            catalog["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "stop_sounds")
+        );
+        let bound = mcp(
+            &mut s,
+            2,
+            json!({"op":"bind_session","session_id":"test","actor":"Agent"}),
+        );
+        let actor = &bound["result"]["actor_id"];
+        let all = json!({"op":"stop_sounds"});
+        let track = json!({"op":"stop_sounds","track":"a"});
+        let action = json!({"op":"execute_action","id":"velto.stop_sounds","arguments":{"track":"a"},"origin":"gui"});
+        assert_eq!(mcp(&mut s, 2, all.clone())["code"], "denied");
+        for (tracks, allowed) in [(json!([]), true), (json!(["a"]), false)] {
+            let grant = json!({"op":"set_participant","actor_id":actor,"role":"owner",
+                "capabilities":["transport"],"tracks":tracks});
+            assert_eq!(request(&mut s, 1, grant)["ok"], true);
+            for cmd in [all.clone(), track.clone()] {
+                let reply = mcp(&mut s, 2, cmd);
+                assert_eq!(reply["ok"], allowed, "{reply}");
+                if !allowed {
+                    assert_eq!(reply["code"], "denied");
+                }
+            }
+            assert_eq!(mcp(&mut s, 2, action.clone())["code"], "denied");
+        }
+        assert_eq!(request(&mut s, 1, action)["ok"], true);
+        assert!(s.audio.is_none() && s.undo.is_empty());
     }
 
     #[test]

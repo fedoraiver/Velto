@@ -166,6 +166,83 @@ fn session() -> (tempfile::TempDir, Session) {
 }
 
 #[test]
+fn stop_sounds_publishes_transport_only_after_success_without_opening_output() {
+    let (_dir, mut s) = session();
+    s.state.beat = 2.5;
+    let revision = s.doc.revision;
+    let before = json!({"revision":revision,"status":s.state});
+    let since = s.automation.cursor;
+    s.run_command(
+        Command::StopSounds {
+            track: Some("missing".into()),
+        },
+        "cli",
+    )
+    .unwrap_err();
+    assert_eq!(s.automation.cursor, since);
+    for track in [None, Some("keys".to_owned())] {
+        let result = s.run_command(Command::StopSounds { track }, "cli").unwrap();
+        assert_eq!(result, before);
+        let event = &s.automation.events.back().unwrap().value;
+        assert_eq!(event["topic"], "transport");
+        assert_eq!(event["operation"], "stop_sounds");
+        assert_eq!(event["source"], "cli");
+        assert_eq!(event["data"]["beat"], 2.5);
+        assert_eq!(event["data"]["revision"], revision);
+    }
+    assert_eq!(s.automation.cursor, since + 2);
+    assert!(s.audio.is_none() && s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn stop_sounds_scripts_require_transport_write_and_reject_preview() {
+    let (_dir, mut s) = session();
+    let since = s.automation.cursor;
+    let mut run = |permissions: &[&str], preview: bool, arguments: Value| {
+        let info = json!({"id":"user.silence","kind":"script","permissions":permissions});
+        let mut task = Task {
+            targets: None,
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: s.automation.catalog,
+            stop_epoch: s.automation.timed.stop_epoch,
+        };
+        let mut reply =
+            json!({"edits":[],"actions":[{"id":"velto.stop_sounds","arguments":arguments}]});
+        s.complete(&mut task, &mut reply)
+    };
+    let grants = ["transport.write"];
+    for args in [json!({}), json!({"track":"keys"})] {
+        assert_eq!(
+            run(
+                &["actions.invoke", "midi.write", "project.write"],
+                false,
+                args.clone()
+            )
+            .unwrap_err()
+            .0,
+            "denied"
+        );
+        assert_eq!(run(&grants, true, args.clone()).unwrap_err().0, "invalid");
+        run(&grants, false, args).unwrap();
+    }
+    assert!(run(&grants, false, json!({"track":"missing"})).is_err());
+    assert_eq!(s.automation.cursor, since + 2);
+    let event = &s.automation.events.back().unwrap().value;
+    assert_eq!(event["topic"], "transport");
+    assert_eq!(event["origin"], "user.silence");
+    assert_eq!(event["operation"], "execute_action");
+    assert!(s.audio.is_none() && s.undo.is_empty());
+}
+
+#[test]
 fn png_import_checks_both_grants_before_reading_the_file() {
     use scripts::events::{ReadQuery, Request};
     let (dir, mut s) = session();

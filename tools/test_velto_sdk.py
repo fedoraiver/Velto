@@ -5,6 +5,22 @@ import unittest
 from velto_sdk import Context
 
 
+class TransportTests(unittest.TestCase):
+    def test_stop_sounds_preserves_scope_without_a_revision_or_edit(self):
+        for args in ({}, {"track": "keys"}):
+            ctx = Context({"revision": 7})
+            ctx.actions.stop_sounds(**args)
+            reply = ctx._response(None)
+            self.assertEqual(reply["edits"], [])
+            self.assertEqual(reply["actions"], [{"id": "velto.stop_sounds", "arguments": args}])
+
+        ctx = Context({"revision": 7})
+        for track in (None, "", 0):
+            with self.assertRaises(ValueError):
+                ctx.actions.stop_sounds(track)
+        self.assertEqual(ctx._response(None)["actions"], [])
+
+
 class WrapperTests(unittest.TestCase):
     def test_wrapper_queues_only_public_view_actions(self):
         ctx = Context({"revision": 7})

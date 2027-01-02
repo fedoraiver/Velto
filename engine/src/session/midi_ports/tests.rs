@@ -665,6 +665,26 @@ fn learn_reads_only_current_streams_and_persists_without_device_authority() {
 }
 
 #[test]
+fn stop_sounds_learn_bindings_persist_without_granting_device_access() {
+    let (dir, mut s, _) = fixture();
+    let binding = |command: &str, number: u8| {
+        json!({"id":command,"source":{"port":IN,"channel":1,"number":number,"kind":"note"},
+            "target":{"kind":"action","command":command,"args":{}}})
+    };
+    let desktop = json!({"midi_bindings":[
+        binding("velto.stop_sounds", 60), binding("velto.stop_track_sounds", 61)
+    ]});
+    ok(&mut s, 1, json!({"op":"set_settings","desktop":desktop}));
+    let stored = crate::settings::SettingsStore::open(dir.path().join("settings.json"));
+    assert_eq!(stored.desktop(), Some(&desktop));
+    assert!(!s.ports.status(false).enabled && s.audio.is_none());
+    assert_eq!(
+        send(&mut s, 1, json!({"op":"connect_midi_port","port":IN}))["code"],
+        "denied"
+    );
+}
+
+#[test]
 fn mcp_cannot_install_a_hidden_action_via_controller_settings_or_an_alias() {
     let (_dir, mut s, _) = fixture();
     let binding = json!({"id":"pad","source":{"port":IN,"channel":1,"number":64,"kind":"note"},

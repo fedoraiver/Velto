@@ -66,6 +66,7 @@ impl Participant {
             // Play is handled separately because it may open an output.
             Pause {}
             | Stop {}
+            | StopSounds { .. }
             | Seek { .. }
             | Loop { .. }
             | SetTransport { .. }

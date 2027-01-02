@@ -308,6 +308,35 @@ mod tests {
     }
 
     #[test]
+    fn stop_sounds_preserves_cli_scope_and_needs_no_live_input_socket() {
+        for arguments in [json!({}), json!({"track":"keys"})] {
+            let cli = crate::cli_command("stop_sounds", arguments.clone()).unwrap();
+            let mut expected = arguments.clone();
+            expected["op"] = json!("stop_sounds");
+            assert_eq!(cli, expected);
+            for name in ["stop_sounds", "velto.stop_sounds"] {
+                let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":arguments}});
+                let response = direct_reply(call.to_string().as_bytes(), |request| {
+                    if name == "stop_sounds" {
+                        assert_eq!(request, cli);
+                    } else {
+                        assert_eq!(
+                            request,
+                            json!({"op":"execute_action","id":name,
+                            "origin":"mcp","arguments":arguments})
+                        );
+                    }
+                    assert!(!uses_live_connection(&request));
+                    json!({"ok":true})
+                })
+                .unwrap();
+                assert_eq!(response["result"]["isError"], false);
+            }
+        }
+    }
+
+    #[test]
     fn recording_tools_use_the_live_input_connection() {
         for name in [
             "midi_recording",

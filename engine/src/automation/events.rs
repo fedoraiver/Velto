@@ -525,6 +525,7 @@ impl Session {
             Play {} => "play",
             Pause {} => "pause",
             Stop {} => "stop",
+            StopSounds { .. } => "stop_sounds",
             Loop { .. } => "loop",
             Seek { .. } => "seek",
             SetTransport { .. } => "set_transport",
@@ -652,6 +653,7 @@ impl Session {
             cmd,
             Play {}
                 | Stop {}
+                | StopSounds { .. }
                 | Pause {}
                 | Loop { .. }
                 | SetTransport { .. }
