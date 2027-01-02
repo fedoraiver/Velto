@@ -8,6 +8,7 @@ pub(in super::super) struct StripClock {
     end: u64,
     restart: Option<u64>,
     elapsed: u64,
+    paused: bool,
 }
 
 impl StripClock {
@@ -17,14 +18,25 @@ impl StripClock {
             end,
             restart,
             elapsed: 0,
+            paused: false,
         }
     }
 
     pub(in super::super) fn advance(&mut self, frames: usize) {
-        self.elapsed += frames as u64;
+        if !self.paused {
+            self.elapsed += frames as u64;
+        }
+    }
+
+    pub(in super::super) fn paused(self) -> Self {
+        Self {
+            paused: true,
+            ..self
+        }
     }
 
     pub(in super::super) fn at(self, offset: usize, latency: usize) -> Option<u64> {
+        let offset = if self.paused { 0 } else { offset };
         let frame = self.first + (self.elapsed + offset as u64).checked_sub(latency as u64)?;
         if frame < self.end {
             return Some(frame);
@@ -41,6 +53,16 @@ impl StripClock {
         latency: usize,
         max: usize,
     ) -> (u64, bool, usize) {
+        if self.paused {
+            let pinned = self
+                .at(0, latency)
+                .unwrap_or(if self.elapsed < latency as u64 {
+                    self.first
+                } else {
+                    self.end
+                });
+            return (pinned, false, max);
+        }
         if let Some(frame) = self.at(offset, latency) {
             (frame, true, max.min((self.end - frame) as usize))
         } else if self.elapsed + (offset as u64) < latency as u64 {

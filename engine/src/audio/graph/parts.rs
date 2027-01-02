@@ -26,6 +26,7 @@ pub(super) fn owners<'a>(
 pub(in super::super) struct NoteTarget {
     pub(in super::super) slot: usize,
     part_channel: Option<u8>,
+    pub(super) return_slot: Option<usize>,
 }
 
 impl NoteTarget {
@@ -38,10 +39,12 @@ impl NoteTarget {
             Some(part) => Self {
                 slot: *owners.get(part.instance.as_str())?,
                 part_channel: Some(part.midi_channel),
+                return_slot: None,
             },
             None => Self {
                 slot: strip,
                 part_channel: None,
+                return_slot: None,
             },
         })
     }

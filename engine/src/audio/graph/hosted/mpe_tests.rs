@@ -67,6 +67,96 @@ fn events(midi: &mut Midi, source: &Instrument, at: Option<u64>, frames: usize) 
 }
 
 #[test]
+fn paused_mpe_holds_ids_and_axes_until_real_release_then_allows_later_attacks() {
+    let source = source();
+    let mut midi = Midi::new();
+    let attacks = events(&mut midi, &source, Some(END - 200), 120);
+    let ids: Vec<_> = attacks
+        .iter()
+        .filter(|e| e.kind == Event::ON)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let frame = END - 80;
+    let mut shifts = [super::super::Shift::default(); 2];
+    for shift in &mut shifts {
+        shift.end = END;
+    }
+    let mut schedule = |paused, elapsed, frames| {
+        for shift in &mut shifts {
+            shift.elapsed = elapsed;
+        }
+        midi.schedule(
+            Some(NoteWindow {
+                start: frame,
+                paused,
+                shifts: &shifts,
+            }),
+            frames,
+            &source,
+        );
+        midi.finish();
+        midi.events.clone()
+    };
+    assert!(schedule(true, 0, 40).is_empty());
+    let released = schedule(true, 40, 60);
+    assert_eq!(released.len(), 2);
+    for (event, id) in released.iter().zip(ids) {
+        assert_eq!((event.kind, event.offset, event.id), (Event::OFF, 40, id));
+    }
+    let resumed = schedule(false, 80, 100);
+    assert!(!resumed.is_empty());
+    assert!(resumed.iter().all(|e| e.offset >= 80));
+    assert!(
+        resumed
+            .iter()
+            .any(|e| e.kind == Event::ON && e.offset == 80)
+    );
+}
+
+#[test]
+fn stop_sounds_discards_pending_host_attacks_and_old_live_ids() {
+    let source = source();
+    let mut midi = Midi::new();
+    midi.attach(true, 64);
+    midi.begin(Some(0), 16, &source);
+    midi.live_note(0, 2, key(0, u64::MAX), true);
+    midi.finish();
+    assert!(midi.notes(true, 16).unwrap().is_empty());
+    midi.stop_sounds();
+    assert!(midi.held.iter().all(Option::is_none));
+    assert!(events(&mut midi, &source, None, 128).is_empty());
+    let next = events(&mut midi, &source, Some(END), 96);
+    assert!(next.iter().any(|e| e.kind == Event::ON && e.offset == 64));
+}
+
+#[test]
+fn shared_instrument_stop_isolates_one_return_until_its_next_delayed_attack() {
+    let mut midi = Midi::new();
+    midi.stop_part(3, Some(1), 8);
+    let mut main = [[0.5; 2]; 8];
+    let mut returns = [[[1.; 2]; super::super::BLOCK]; 2];
+    midi.hold(0, 9, &key(0, 100), 0);
+    midi.silence_parts(&mut main, &mut returns);
+    assert_eq!(main, [[0.5; 2]; 8]);
+    assert_eq!(returns[0][..8], [[1.; 2]; 8]);
+    assert_eq!(returns[1][..8], [[0.; 2]; 8]);
+    midi.hold(1, 3, &key(0, 100), 3);
+    returns[1].fill([1.; 2]);
+    midi.silence_parts(&mut main, &mut returns);
+    assert_eq!(returns[1][..8], [[0.; 2]; 8]);
+    returns[1].fill([1.; 2]);
+    midi.silence_parts(&mut main, &mut returns);
+    assert_eq!(returns[1][..3], [[0.; 2]; 3]);
+    assert_eq!(returns[1][3..8], [[1.; 2]; 5]);
+    midi.stop_part(9, None, 0);
+    midi.silence_parts(&mut main, &mut returns);
+    assert_eq!(main, [[0.; 2]; 8]);
+    assert_eq!(returns[0][..8], [[1.; 2]; 8]);
+    assert_eq!(returns[1][3..8], [[1.; 2]; 5]);
+}
+
+#[test]
 fn mpe_graph_chases_the_bound_unison_and_keeps_release_before_reuse() {
     let source = source();
     let mut midi = Midi::new();
