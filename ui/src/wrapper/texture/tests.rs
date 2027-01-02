@@ -7,6 +7,74 @@ mod interaction;
 
 #[cfg(windows)]
 #[test]
+fn native_child_needs_the_exact_confirmed_layout_and_never_relays_egui_events() {
+    use crate::wrapper::View;
+    let ctx = Context::default();
+    let size = [200, 100];
+    let live = Live::create(size, 1.).unwrap();
+    let worker = Mailbox::connect(live.key.nonce, size, std::process::id()).unwrap();
+    assert!(worker.request_native());
+    let mut s = surface();
+    s.stream = Some(live.key);
+    let mut view = View {
+        mode: Mode::Native,
+        open: true,
+        texture: Client {
+            live: Some(live),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let draw = |view: &mut View, mut area: EditorSurface, preview: bool| {
+        let p = rect().center();
+        ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+                focused: true,
+                events: vec![Event::PointerMoved(p), button(p, true), button(p, false)],
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.interact(rect(), Id::new("native"), egui::Sense::click_and_drag());
+                if preview {
+                    view.texture.preview(ui, rect(), size);
+                } else {
+                    view.texture.paint(ui, rect(), &r, size);
+                }
+                assert!(view.texture.finish(&ctx, Some(&mut area), true));
+                view.permit_native(&ctx, 7, Some(area));
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(inputs(&worker).is_empty());
+        assert_eq!(worker.sequence(), 0);
+        worker.native_permitted()
+    };
+    assert!(!draw(&mut view, s, false));
+    view.applied = Some(view.target(7, Some(s)));
+    view.confirmed = true;
+    assert!(draw(&mut view, s, false));
+    assert!(!draw(&mut view, s, true));
+    assert!(draw(&mut view, s, false));
+    s.occlusions
+        .push(Occlusion {
+            left: 10,
+            top: 20,
+            right: 40,
+            bottom: 50,
+        })
+        .unwrap();
+    assert!(!draw(&mut view, s, false));
+    view.applied = Some(view.target(7, Some(s)));
+    assert!(draw(&mut view, s, false));
+    s.scroll_x = 8;
+    assert!(!draw(&mut view, s, false));
+    view.texture.reset_input();
+    assert!(worker.closed());
+}
+
+#[cfg(windows)]
+#[test]
 fn shared_texture_failure_rebinds_cpu_before_the_next_click_even_at_the_same_size() {
     use velto_local::editor::shared::Slot;
 

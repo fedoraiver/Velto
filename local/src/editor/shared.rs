@@ -16,6 +16,8 @@ const WRITE: u32 = 2;
 const READY: u32 = 3;
 const READ: u32 = 4;
 const RETIRED: u32 = 5;
+const NATIVE_HIDDEN: u32 = 6;
+const NATIVE_VISIBLE: u32 = 7;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -24,6 +26,7 @@ pub enum Slot {
     Writable,
     Ready,
     Reading,
+    Native,
 }
 
 /// Both sides derive this from the same single-use placement nonce. The
@@ -73,8 +76,31 @@ impl Mailbox {
             WRITE => Slot::Writable,
             READY => Slot::Ready,
             READ => Slot::Reading,
+            NATIVE_HIDDEN | NATIVE_VISIBLE => Slot::Native,
             _ => Slot::Cpu,
         }
+    }
+
+    /// Only the verified worker can choose native presentation, before any
+    /// GPU transfer. It starts hidden until the desktop confirms placement.
+    pub fn request_native(&self) -> bool {
+        self.sequence() == 0
+            && (self.advance(false, CPU, NATIVE_HIDDEN)
+                || self.advance(false, OFFER, NATIVE_HIDDEN))
+    }
+
+    /// Revoke the old rectangle before sending a replacement, even when
+    /// the old and new placements share the same private mapping.
+    pub fn permit_native(&self, visible: bool) {
+        if visible {
+            self.advance(true, NATIVE_HIDDEN, NATIVE_VISIBLE);
+        } else {
+            self.advance(true, NATIVE_VISIBLE, NATIVE_HIDDEN);
+        }
+    }
+
+    pub fn native_permitted(&self) -> bool {
+        !self.closed() && self.header().shared.state.load(Acquire) == NATIVE_VISIBLE
     }
 
     /// Only the mailbox's capture thread can claim the single producer slot.
@@ -122,6 +148,39 @@ mod tests {
         let (nonce, ui) = Mailbox::create(SIZE).unwrap();
         let worker = Mailbox::connect(nonce, SIZE, std::process::id()).unwrap();
         (ui, worker)
+    }
+
+    #[test]
+    fn native_window_needs_both_peers_and_never_claims_a_published_texture() {
+        for gpu in [false, true] {
+            let (ui, worker) = pair();
+            if gpu {
+                assert!(ui.offer_texture(17));
+            }
+            assert!(!ui.request_native());
+            ui.permit_native(true);
+            assert!(worker.request_native());
+            worker.permit_native(true);
+            assert_eq!(ui.texture_slot(), Slot::Native);
+            assert!(!worker.native_permitted());
+            assert!(!worker.accept_texture(17));
+            assert!(!ui.begin_texture_read());
+            ui.permit_native(true);
+            assert!(worker.native_permitted());
+            assert_eq!(worker.sequence(), 0);
+            ui.permit_native(false);
+            assert!(!worker.native_permitted());
+            ui.permit_native(true);
+            drop(ui);
+            assert!(!worker.native_permitted());
+        }
+        let (ui, worker) = pair();
+        assert!(ui.offer_texture(17));
+        assert!(worker.accept_texture(17));
+        assert!(!worker.request_native());
+        let (_ui, worker) = pair();
+        assert!(worker.publish(&[1; 24], 12));
+        assert!(!worker.request_native());
     }
 
     #[test]

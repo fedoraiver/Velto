@@ -39,6 +39,23 @@ pub(super) fn isolated(owned: bool, extended: u32) -> bool {
     !owned && extended == capture_style(extended)
 }
 
+/// A real hit on the editor may activate this tool window. Placement itself
+/// never activates it or joins its input queue to the studio.
+pub(super) fn direct_style(extended: u32) -> u32 {
+    capture_style(extended) & !WS_EX_NOACTIVATE
+}
+
+pub(super) fn juce(class: &[u16]) -> bool {
+    let Some((prefix, suffix)) = class.split_at_checked(5) else {
+        return false;
+    };
+    prefix.iter().copied().eq("JUCE_".encode_utf16())
+        && !suffix.is_empty()
+        && suffix
+            .iter()
+            .all(|&c| u8::try_from(c).is_ok_and(|c| c.is_ascii_hexdigit()))
+}
+
 pub(super) fn studio(expected: u32, actual: u32, class: &[u16], title: &[u16]) -> bool {
     // winit's default class is shared by the studio and detached viewports.
     expected != 0
@@ -47,7 +64,7 @@ pub(super) fn studio(expected: u32, actual: u32, class: &[u16], title: &[u16]) -
         && crate::desktop_focus::studio_title(title)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Plan {
     Forget,
     Restore,
@@ -58,6 +75,37 @@ pub(super) enum Plan {
         width: i32,
         height: i32,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Viewport {
+    pub origin: (i32, i32),
+    pub bounds: (i32, i32, i32, i32),
+}
+
+/// The window and its region share the same physical pixel origin. A
+/// viewport beyond the client is empty, never a request to shift content.
+pub(super) fn viewport(surface: EditorSurface, plan: Plan, client: (i32, i32)) -> Option<Viewport> {
+    let Plan::Show {
+        x,
+        y,
+        width,
+        height,
+    } = plan
+    else {
+        return None;
+    };
+    let left = i32::try_from(surface.scroll_x).ok()?;
+    let top = i32::try_from(surface.scroll_y).ok()?;
+    let right = left.checked_add(width)?.min(client.0);
+    let bottom = top.checked_add(height)?.min(client.1);
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some(Viewport {
+        origin: (x.checked_sub(left)?, y.checked_sub(top)?),
+        bounds: (left, top, right, bottom),
+    })
 }
 
 pub(super) fn plan(surface: EditorSurface, same_frame: bool, owner: Option<&WINDOWINFO>) -> Plan {
@@ -318,6 +366,54 @@ mod tests {
             stream: None,
             scale: 1.5,
         }
+    }
+
+    #[test]
+    fn direct_hit_testing_is_specific_to_juce_and_requires_a_tool_window() {
+        let matches = |s: &str| juce(&s.encode_utf16().collect::<Vec<_>>());
+        assert!(matches("JUCE_1a2d4ccf7ad"));
+        for name in ["", "JUCE", "JUCE_", "JUCE_123_popup", "OTHER_1a2d4ccf7ad"] {
+            assert!(!matches(name));
+        }
+        let flags = direct_style(WS_EX_APPWINDOW | WS_EX_NOACTIVATE);
+        assert_eq!(flags, WS_EX_TOOLWINDOW);
+        assert!(!isolated(false, flags));
+    }
+
+    #[test]
+    fn direct_region_tracks_scroll_negative_monitor_and_clipped_menu_edges() {
+        use velto_protocol::editor_surface::Occlusion;
+        let mut s = surface();
+        s.scroll_x = 400;
+        s.scroll_y = 250;
+        s.occlusions
+            .push(Occlusion {
+                left: 190,
+                top: 110,
+                right: 700,
+                bottom: 575,
+            })
+            .unwrap();
+        let mut studio = WINDOWINFO::default();
+        studio.dwStyle = WS_VISIBLE;
+        studio.rcClient = RECT {
+            left: -1500,
+            top: 40,
+            right: -1000,
+            bottom: 430,
+        };
+        let p = plan(s, true, Some(&studio));
+        let view = viewport(s, p, (1920, 520)).unwrap();
+        assert_eq!(view.origin, (-1800, -135));
+        assert_eq!(view.bounds, (400, 250, 800, 520));
+        assert_eq!(
+            s.client_occlusions(view.bounds).collect::<Vec<_>>(),
+            [(490, 285, 800, 520)]
+        );
+        assert!(viewport(s, p, (400, 520)).is_none());
+        assert!(viewport(s, Plan::Hide, (1920, 960)).is_none());
+        studio.rcClient.left = i32::MIN;
+        assert!(viewport(s, plan(s, true, Some(&studio)), (1920, 960)).is_none());
     }
 
     #[test]

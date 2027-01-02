@@ -186,6 +186,12 @@ impl View {
         if applied.and_then(|s| s.stream) != Some(stream) {
             return true;
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.texture.direct()
+            && (self.pending.is_some() || self.queued.is_some() || applied != Some(surface))
+        {
+            return true;
+        }
         #[cfg(any(
             all(windows, target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
@@ -272,6 +278,18 @@ impl View {
             && self.queued.is_none()
             && self.confirmed
             && self.applied == Some(target)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn permit_native(&mut self, ctx: &Context, revision: u64, area: Option<EditorSurface>) {
+        // Revoke stale native pixels before queuing a move or an occlusion
+        // change. The real child can own keyboard focus instead of egui.
+        self.texture.permit_native(
+            self.native_active()
+                && self.can_focus(revision, area)
+                && ctx.dragged_id().is_none()
+                && !egui::DragAndDrop::has_any_payload(ctx),
+        );
     }
 
     fn dispatch(
@@ -929,7 +947,10 @@ impl Wrapper {
         ))]
         self.finish_textures(ctx, &mut areas);
         for (id, view) in &mut self.views {
-            view.dispatch(id, revision, areas.remove(id), |cmd| {
+            let area = areas.remove(id);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            view.permit_native(ctx, revision, area);
+            view.dispatch(id, revision, area, |cmd| {
                 self.serial += 1;
                 send(self.serial, cmd)?;
                 Ok(self.serial)
