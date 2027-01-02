@@ -315,6 +315,7 @@ impl Session {
                     .and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
                 let class_id = match format {
                     PluginFormat::Vst2 => state.plugin.strip_prefix("vst2_"),
+                    PluginFormat::Auv2 | PluginFormat::Auv3 => state.plugin.split_once('_').map(|(_, cid)| cid),
                     PluginFormat::Vst3 => binding.as_ref().map(|b|b.class_id.as_str())
                         .or_else(|| state.plugin.strip_prefix("vst3_")),
                     PluginFormat::Clap => None,
@@ -529,6 +530,24 @@ mod tests {
 
     #[test]
     fn vst2_snapshots_keep_their_identity_through_placement_capture_and_undo() {
+        check_component_state("vst2", "FFFFFFFF", "vst2_FFFFFFFF");
+    }
+
+    #[test]
+    fn audio_unit_snapshots_survive_offline_placement_undo_and_reopen() {
+        check_component_state(
+            "auv2",
+            "61756D756162636441424344",
+            "auv2_61756D756162636441424344",
+        );
+        check_component_state(
+            "auv3",
+            "61756D756162636441424344",
+            "auv3_61756D756162636441424344",
+        );
+    }
+
+    fn check_component_state(key: &str, cid: &str, plugin: &str) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("silent.velto");
         let settings = dir.path().join("settings.json");
@@ -537,7 +556,7 @@ mod tests {
         let mut s = Session::open(path.clone(), settings.clone());
         let target = Target {
             instance: "rack",
-            plugin: "vst2_FFFFFFFF",
+            plugin,
             version: 1,
         };
         let initial = Snapshot {
@@ -547,13 +566,13 @@ mod tests {
         s.insert_plugin_state(s.doc.revision, target, initial.clone())
             .unwrap();
         let unplaced = s.list_plugin_devices().unwrap()["unplaced"][0].clone();
-        assert_eq!(unplaced["format"], "vst2");
-        assert_eq!(unplaced["class_id"], "FFFFFFFF");
+        assert_eq!(unplaced["format"], key);
+        assert_eq!(unplaced["class_id"], cid);
         assert_eq!(unplaced["plugin_id"], target.plugin);
         assert_eq!(unplaced["bound"], false);
         assert!(unplaced["fingerprint"].is_null());
         let binding = Binding {
-            class_id: "FFFFFFFF".into(),
+            class_id: cid.into(),
             plugin_id: target.plugin.into(),
             state_version: 1,
             plugin_version: "1".into(),
@@ -579,15 +598,23 @@ mod tests {
             ("vst2", "FFFFFFFE"),
             ("vst3", "0123456789ABCDEF0123456789ABCDEF"),
             ("clap", "FFFFFFFF"),
+            ("auv2", "61756D756162636441424345"),
+            ("auv3", "61756D756162636441424345"),
         ] {
             assert_eq!(s.execute(place(format, class)).unwrap_err().0, "invalid");
             assert_eq!(s.doc.revision, revision);
         }
-        s.execute(place("vst2", "ffffffff")).unwrap();
-        assert_eq!(
-            s.execute(place("vst2", "ffffffff")).unwrap_err().0,
-            "conflict"
-        );
+        if let Some(other) = match key {
+            "auv2" => Some("auv3"),
+            "auv3" => Some("auv2"),
+            _ => None,
+        } {
+            assert_eq!(s.execute(place(other, cid)).unwrap_err().0, "invalid");
+            assert_eq!(s.doc.revision, revision);
+        }
+        let lower = cid.to_ascii_lowercase();
+        s.execute(place(key, &lower)).unwrap();
+        assert_eq!(s.execute(place(key, &lower)).unwrap_err().0, "conflict");
         assert_eq!(
             s.check_device_binding("rack", &binding).unwrap_err().0,
             "denied"
@@ -637,6 +664,8 @@ mod tests {
         let s = Session::open(path, settings);
         assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), updated);
         let row = &s.list_plugin_devices().unwrap()["devices"][0];
+        assert_eq!(row["format"], key);
+        assert_eq!(row["class_id"], cid);
         assert_eq!(row["plugin_id"], target.plugin);
         assert_eq!(row["state_version"], 1);
         assert_eq!(row["load_authorized"], false);

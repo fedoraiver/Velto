@@ -100,6 +100,17 @@ pub(super) fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
 }
 
 #[test]
+fn audio_units_never_create_a_native_editor_target() {
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        let mut row = fixture();
+        row.format = format;
+        row.class_id = "61756D756162636441424344";
+        row.supported = true;
+        assert!(view(row, 8).is_none());
+    }
+}
+
+#[test]
 fn clap_editor_requires_capability_and_exact_case_sensitive_identity() {
     let mut row = fixture();
     row.format = PluginFormat::Clap;
