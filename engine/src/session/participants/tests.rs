@@ -608,6 +608,8 @@ fn transport_grants_do_not_open_outputs_or_perform_live_input() {
     for request in [
         json!({"op":"pause"}),
         json!({"op":"stop"}),
+        json!({"op":"stop_sounds"}),
+        json!({"op":"stop_sounds","track":"a"}),
         json!({"op":"loop","enabled":true}),
         json!({"op":"seek","beat":1.0}),
         json!({"op":"set_transport","metronome":true}),

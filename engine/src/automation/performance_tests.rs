@@ -329,7 +329,7 @@ fn live(s: &mut Session, id: u64) -> Value {
 }
 
 #[test]
-fn deadlines_and_stop_never_release_socket_notes() {
+fn timed_releases_preserve_socket_notes_until_transport_stop() {
     let (_dir, mut s) = fixture();
     assert_eq!(live(&mut s, 0)["ok"], true);
     let now = s.midi_time_us();
@@ -375,8 +375,10 @@ fn deadlines_and_stop_never_release_socket_notes() {
     }
     assert_eq!(held(&s), 2);
     call(&mut s, json!({"op":"stop"})).unwrap();
-    assert_eq!(held(&s), 1);
+    assert_eq!(held(&s), 0);
     s.poll_timed(now + 50_000_000);
+    assert_eq!(held(&s), 0);
+    assert_eq!(live(&mut s, 1)["ok"], true);
     assert_eq!(held(&s), 1);
     s.disconnect(8);
     assert_eq!(held(&s), 0);

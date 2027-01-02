@@ -50,6 +50,11 @@ pub enum PluginEditorAction {
     DisableAutoSave,
 }
 
+// Only omission means all tracks. A missing selection sent as null must not silence the mix.
+fn sound_track_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -376,13 +381,30 @@ pub enum Command {
     )]
     Select { track: String, clip: Option<String> },
     #[schemars(
-        description = "Play from the current position. At the end of the project, restart from the beginning."
+        description = "Play from the current position. Resume from pause without retriggering earlier notes. At the end of the project, restart from the beginning."
     )]
     Play {},
-    #[schemars(description = "Pause playback at the current position.")]
+    #[schemars(
+        description = "Hold the playhead, arrangement, automation, metronome and clip reads. Active notes finish their remaining duration in audio frames. Effect tails and live MIDI continue."
+    )]
     Pause {},
-    #[schemars(description = "Stop playback and return to the start.")]
+    #[schemars(description = "Stop playback, return to the start and silence all sounds.")]
     Stop {},
+    #[schemars(
+        description = "Quickly fade out current sounds, including sustained notes, releases, effect tails and feedback. Omit track for all tracks. Playback state, position, parameters and undo history stay unchanged. New notes play normally. Requires global transport access in managed sessions."
+    )]
+    StopSounds {
+        #[serde(
+            default,
+            deserialize_with = "sound_track_id",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(
+            with = "String",
+            description = "Stable track ID. Omit to silence all tracks."
+        )]
+        track: Option<String>,
+    },
     #[schemars(
         description = "Seek to a zero-based beat position. The time signature's denominator defines the beat unit."
     )]

@@ -12,6 +12,39 @@ const IMAGE: &[u8] = b"\0\xffunloaded";
 const BINARY: &str = "bin/private.wasm";
 
 #[test]
+fn stop_sounds_accepts_only_an_omitted_or_explicit_track_id() {
+    use crate::api::Command;
+
+    let catalog = super::builtin();
+    let action = &catalog["velto.stop_sounds"].info;
+    assert_eq!(action["handler"], "stop_sounds");
+    assert_eq!(action["permissions"], json!(["transport.write"]));
+    assert_eq!(action["undo"], "session");
+    assert_eq!(action["expose_to_mcp"], true);
+    let schema = &action["inputSchema"];
+    assert_eq!(schema["required"], json!([]));
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+    assert_eq!(schema["properties"]["track"]["type"], "string");
+    for (request, expected) in [
+        (json!({"op":"stop_sounds"}), None),
+        (json!({"op":"stop_sounds","track":"keys"}), Some("keys")),
+    ] {
+        let Command::StopSounds { track } = serde_json::from_value(request).unwrap() else {
+            panic!("Expected stop_sounds");
+        };
+        assert_eq!(track.as_deref(), expected);
+    }
+    for request in [
+        json!({"op":"stop_sounds","track":null}),
+        json!({"op":"stop_sounds","track":2}),
+        json!({"op":"stop_sounds","revision":1}),
+        json!({"op":"stop_sounds","target":"keys"}),
+    ] {
+        assert!(serde_json::from_value::<Command>(request).is_err());
+    }
+}
+
+#[test]
 fn levels_action_exposes_project_and_optional_track_with_transport_permission() {
     let catalog = super::builtin();
     let action = &catalog["velto.reset_levels"].info;

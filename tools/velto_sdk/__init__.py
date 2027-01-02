@@ -138,6 +138,7 @@ class Actions:
     """Enqueue a command. Results are unavailable during this script run."""
 
     __slots__ = ("_queue",)
+    _ALL_TRACKS = object()
 
     def __init__(self, queue):
         self._queue = queue
@@ -157,6 +158,15 @@ class Actions:
 
     def stop(self):
         self.invoke("velto.stop")
+
+    def stop_sounds(self, track=_ALL_TRACKS):
+        """Silence current sounds without moving the playhead. Omit track for all tracks."""
+        if track is self._ALL_TRACKS:
+            self.invoke("velto.stop_sounds")
+        elif isinstance(track, str) and track:
+            self.invoke("velto.stop_sounds", track=track)
+        else:
+            raise ValueError("Supply a track ID or omit track to silence all tracks.")
 
     def seek(self, beat):
         self.invoke("velto.seek", beat=beat)

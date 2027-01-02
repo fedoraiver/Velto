@@ -1612,7 +1612,7 @@ impl Session {
                             }
                             return Ok(());
                         }
-                        "play" | "stop" | "pause" | "seek" | "loop" | "select"
+                        "play" | "stop" | "stop_sounds" | "pause" | "seek" | "loop" | "select"
                         | "set_transport" | "reset_levels" | "export_wav" | "queue_exports"
                         | "cancel_export" | "retry_export"
                             if target["kind"] == "builtin" =>
