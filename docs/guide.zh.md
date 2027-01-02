@@ -122,9 +122,11 @@ target/debug/velto-gui --port 47351
 - 要请他人审核，请用 `submit_draft`。贡献者通过这种方式发布。每个提案版本固定一份文本差异。作者可更新或撤回待审草稿提案。接受前请核对具体版本。接受时不会一并发布作者后续的编辑或审核者待保存的修改。审核和关闭选项见[界面导览](studio.zh.md)。
 - 要重新开始，请查看 `can_discard_own`，再调用 `discard_draft` 并传入 `only_mine: true`。引擎会在重新载入已保存版本前再次检查。在共享工作区中，你必须有管理权限，且是唯一在线的编辑者。全部待保存修改和保留的历史步骤都必须属于你。省略这项保护时，管理者可以丢弃该工作区内所有人的修改。其他工作区保留各自的草稿。
 
-受管桌面正常关闭且最后一位参与者断开后，Velto 会[检查会话](collaboration.zh.md)，确认安全便释放该工程的插件宿主和引擎。其他工程和 Manager 仍可使用。独立引擎的直连方式沿用原有生命周期。
+**关闭受管工程。** 关闭 Studio 时，不会仅因[插件查找或扫描](plugin-discovery.zh.md)尚未结束而要求额外确认。若工程或源码有未保存的修改，Studio 仍会询问如何处理。批量扫描时，引擎可以完成当前扫描，但 Studio 会逐个发送扫描请求。要扫描余下的模块，请保持 Studio 打开。
 
-关闭前，受管桌面可用 `check_plugin_exit` 和当前 `revision` 检查是否可以退出。`other_clients` 为真时会话继续运行。检查通过时，`blocker` 和 `blocker_kind` 都为 null。否则，`blocker` 说明需要处理的问题，`blocker_kind` 标明类别，包括工作尚未结束（`work`）、[插件状态核验](plugin-host.zh.md)失败（`plugin_state`）或无法核实权限或工程（`verification`）。预检不会断开 MIDI 端口、停止宿主或写入工程。最后一个客户端离开后，引擎会重新检查。
+关闭前，已验证的桌面端用当前 `revision` 调用 `check_plugin_exit`。`other_clients` 为真时，引擎跳过最后一个客户端退出前的检查，会话继续运行。在这种情况下，或是检查未发现问题时，`blocker` 和 `blocker_kind` 都为 null。否则，`blocker` 说明需要处理的问题，`blocker_kind` 标明类别，包括音频或 MIDI 录音等工作尚未结束（`work`）、[插件状态核验](plugin-host.zh.md)失败（`plugin_state`）或无法核实权限或工程（`verification`）。预检不会断开 MIDI 端口、停止工作进程或写入工程文件。
+
+Studio 正常关闭且最后一位参与者断开后，引擎会等待正在进行的查找或扫描结束。无论任务成功还是失败，引擎都会重新[检查会话](collaboration.zh.md)，确认安全后便释放该工程的插件宿主并退出。其他工程和 Manager 仍可使用。独立引擎沿用原有生命周期。
 
 ## 本机设置
 
