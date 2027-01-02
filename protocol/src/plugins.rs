@@ -264,6 +264,16 @@ pub struct PluginModule {
     pub scan: Option<PluginScan>,
 }
 
+impl PluginModule {
+    /// Registration metadata identifies a class before a scanner validates it.
+    pub fn needs_audio_unit_scan(&self) -> bool {
+        self.format.is_audio_unit()
+            && (self.error.is_some()
+                || !matches!(self.source, PluginSource::Factory | PluginSource::Cache)
+                || self.scan.is_none_or(|s| s.outcome != ScanOutcome::Success))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanOutcome {

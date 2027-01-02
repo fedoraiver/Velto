@@ -286,9 +286,7 @@ fn pinned_module<'a>(
     manager.catalog.modules.iter().find(|m| {
         m.error.is_none()
             && m.format == format
-            && (!format.is_audio_unit()
-                || m.scan
-                    .is_some_and(|s| s.outcome == velto_protocol::plugins::ScanOutcome::Success))
+            && !m.needs_audio_unit_scan()
             && m.fingerprint.as_deref() == Some(fingerprint)
             && m.classes.iter().any(|c| c.cid == class_id)
     })

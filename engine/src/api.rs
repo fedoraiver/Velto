@@ -632,7 +632,7 @@ pub enum Command {
         discover: bool,
     },
     #[schemars(
-        description = "List ordered offline VST3, VST2, CLAP, AUv2 and AUv3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
+        description = "List ordered offline VST3, VST2, CLAP, AUv2 and AUv3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Audio Units report macos_only outside macOS arm64 and scan_required for unvalidated registrations. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
     #[schemars(

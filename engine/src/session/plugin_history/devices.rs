@@ -293,7 +293,7 @@ impl Session {
                 "format":device.format,"class_id":device.class_id,"fingerprint":device.fingerprint,
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
                 "state_version":state.map(|s|s.version),"preset":resource,"preset_version":version,
-                "status":processor.status,
+                "status":if device.format.can_add() { processor.status } else { "macos_only" },
                 "diagnostics":processor.diagnostics(device, state, target.as_ref(), expected),
                 "bound":self.plugins.active.contains_key(id), "load_authorized":running, "gui_authorized":false})
         }).collect()

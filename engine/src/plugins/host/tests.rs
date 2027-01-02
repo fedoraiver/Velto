@@ -1532,6 +1532,10 @@ fn audio_unit_launch_requires_successful_validation_of_the_exact_pin() {
             limit_ms: None,
             declared_io: None,
         });
+        module.source = PluginSource::ModuleInfo;
+        manager.catalog.modules = vec![module.clone()];
+        assert!(pinned_module(&manager, PluginFormat::Auv2, cid, &hash).is_none());
+        module.source = PluginSource::Factory;
         manager.catalog.modules = vec![module.clone()];
         assert_eq!(
             pinned_module(&manager, PluginFormat::Auv2, cid, &hash).is_some(),

@@ -335,6 +335,7 @@ impl Manager {
             }
             for class in module.classes.iter().filter(|c| matches_id(&c.cid)) {
                 if found
+                    || module.needs_audio_unit_scan()
                     || module.error.is_some()
                     || module.fingerprint != device.fingerprint
                     || class.role != role
